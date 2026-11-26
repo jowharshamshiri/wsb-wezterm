@@ -185,9 +185,9 @@ mod tests {
                 ("share/terminfo/wsb-wezterm.terminfo", false),
             ],
         );
-        let archive = dir.path().join(name("1.2.3", "linux-arm64"));
-        write(&set, "linux-arm64", &archive).unwrap();
-        let root = wezterm_release::unpack(&archive, "linux-arm64", &dir.path().join("into"))
+        let archive = dir.path().join(name("1.2.3", "linux-x86_64"));
+        write(&set, "linux-x86_64", &archive).unwrap();
+        let root = wezterm_release::unpack(&archive, "linux-x86_64", &dir.path().join("into"))
             .map_err(|e| e.to_string())
             .unwrap();
         assert_eq!(

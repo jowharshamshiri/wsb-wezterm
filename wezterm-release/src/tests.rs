@@ -105,12 +105,13 @@ fn the_baked_release_line_is_read_back_as_it_was_given() {
     assert_eq!(line, expected);
 }
 
-/// wsb-wezterm is published for Linux on x86_64 and arm64 and for macOS on Apple silicon: a
-/// folder on Linux, the application bundle on macOS.
+/// wsb-wezterm is published for Linux on x86_64 and for macOS on Apple silicon: a folder on
+/// Linux, the application bundle on macOS. Linux on arm64 is not published: wsb-wezterm is
+/// built from source there.
 #[test]
-fn wsb_wezterm_is_published_for_three_platforms() {
+fn wsb_wezterm_is_published_for_two_platforms() {
     assert_eq!(platform_of("linux", "x86_64"), Some("linux-x86_64"));
-    assert_eq!(platform_of("linux", "aarch64"), Some("linux-arm64"));
+    assert_eq!(platform_of("linux", "aarch64"), None);
     assert_eq!(platform_of("macos", "aarch64"), Some("darwin-arm64"));
     assert_eq!(platform_of("windows", "x86_64"), None);
     assert_eq!(platform_of("macos", "x86_64"), None);

@@ -10,8 +10,10 @@ metadata: {name: wsb-wezterm}
 #   git -c core.abbrev=8 show -s --format=%cd-%h --date=format:%Y%m%d-%H%M%S > .tag
 #   mg-test run --release-after-snapshot .tag mg-test.yaml
 #
-# There is no macOS plan: no host here makes a macOS guest.
+# There is no macOS plan: no host here makes a macOS guest. There is no Linux
+# arm64 plan: an arm64 guest here runs emulated, too slow to build the
+# programs.
 source: {type: workspace, root: ., contents: everything}
-plans: [mg-test/linux-arm64.yaml]
+plans: [mg-test/linux-x86-64.yaml]
 defaults:
   taskTimeout: 4h

@@ -184,8 +184,9 @@ written there too. What a release needs from this repository is `wezterm-dist`:
 cargo run --locked -p wezterm-dist -- release --platform linux-x86_64 --out-dir out/dist
 ```
 
-It builds the programs for the platform it runs on (`linux-x86_64`, `linux-arm64`,
-`darwin-arm64`) with the release line in its environment, the five variables
+It builds the programs for the platform it runs on (`linux-x86_64`, `darwin-arm64`; Linux on
+arm64 is not released, and is built from source) with the release line in its environment, the
+five variables
 `wezterm-release/release_line.rs` names, and writes `wsb-wezterm-<version>-<platform>.tar.gz`,
 named by `version.txt`. On Linux its one directory `wsb-wezterm/` holds `wsb-wezterm`,
 `wsb-wezterm-gui`, `wsb-wezterm-mux-server`, `wsb-wezterm-strip-ansi-escapes`,
@@ -197,8 +198,8 @@ stops, saying why, unless the release line is given whole and `wsb-wezterm` carr
 program carries a path of the machine it was built on, and `wsb-wezterm --version` names the
 version. The same files make the same archive, byte for byte, with no AppleDouble `._` entry.
 
-On Linux the build links with the rust-lld the toolchain ships, through cc, as rustc links x86_64
-Linux by default and not arm64 Linux, and stops, naming the path, when the toolchain has no
+On Linux the build links with the rust-lld the toolchain ships, through cc, whichever linker
+rustc would pick for the target itself, and stops, naming the path, when the toolchain has no
 `lib/rustlib/<triple>/bin/gcc-ld/ld.lld`. std reaches `pidfd_spawnp` and `pidfd_getpid` (glibc
 2.39) weakly, and runs without them; rust-lld makes a glibc version needed only that way a weak
 need, which an older glibc starts the programs past, where GNU ld would make it a hard one.
