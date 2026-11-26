@@ -84,12 +84,16 @@ fn release_line(get: &dyn Fn(&str) -> Option<String>) -> Result<String> {
     })
 }
 
+/// The platforms wsb-wezterm is released for, by the registry's names.
+const PLATFORMS: [&str; 2] = ["linux-x86_64", "darwin-arm64"];
+
 /// Refuses a platform this machine is not, or one wsb-wezterm is not released for.
 fn built_here(platform: &str) -> Result<()> {
-    if !["linux-x86_64", "linux-arm64", "darwin-arm64"].contains(&platform) {
+    if !PLATFORMS.contains(&platform) {
         return Err(format!(
-            "{} is not a platform wsb-wezterm is released for (platforms: linux-x86_64, linux-arm64, darwin-arm64)",
-            platform
+            "{} is not a platform wsb-wezterm is released for (platforms: {})",
+            platform,
+            PLATFORMS.join(", ")
         ));
     }
     match wezterm_release::platform() {
@@ -162,12 +166,15 @@ mod tests {
             "{}",
             e
         );
-        for other in ["linux-x86_64", "linux-arm64", "darwin-arm64"]
-            .iter()
-            .filter(|p| **p != here)
-        {
+        for other in PLATFORMS.iter().filter(|p| **p != here) {
             assert!(built_here(other).unwrap_err().contains(here), "{}", other);
         }
+        // Linux on arm64 is not released: a machine there builds wsb-wezterm from source.
+        assert_eq!(
+            built_here("linux-arm64").unwrap_err(),
+            "linux-arm64 is not a platform wsb-wezterm is released for \
+             (platforms: linux-x86_64, darwin-arm64)"
+        );
     }
 
     #[test]

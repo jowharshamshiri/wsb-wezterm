@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn a_missing_file_of_the_repository_is_refused_naming_it() {
         let dir = tempfile::tempdir().unwrap();
-        let e = set("linux-arm64", dir.path(), &[], None).unwrap_err();
+        let e = set("linux-x86_64", dir.path(), &[], None).unwrap_err();
         assert!(e.contains("carries open-wsb-wezterm-here"), "{}", e);
     }
 }
