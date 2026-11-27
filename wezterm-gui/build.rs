@@ -1,14 +1,25 @@
 /// The folder cargo puts this profile's programs in, wherever the target directory is: in the
 /// checkout's `target`, or wherever `CARGO_TARGET_DIR`, `build.target-dir` or a cargo wrapper put
-/// it, with or without `--target`. Cargo gives the build script `OUT_DIR`, which is
-/// `<that folder>/build/<package>-<hash>/out`.
+/// it, with or without `--target`. Cargo gives the build script `OUT_DIR` inside that folder's
+/// `build` directory (cargo's `build-dir`, which is the target directory unless configured apart):
+/// `<that folder>/build/<package>-<hash>/out`, or `<that folder>/build/<package>/<hash>/out` in the
+/// layout newer cargo uses. The folder is the parent of the nearest `build` above `OUT_DIR`, so it
+/// holds for either layout.
 #[cfg(any(windows, target_os = "macos"))]
 fn profile_output_dir() -> std::path::PathBuf {
-    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let out_dir =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     out_dir
         .ancestors()
-        .nth(3)
-        .unwrap_or_else(|| panic!("OUT_DIR {} is not <profile>/build/<package>/out", out_dir.display()))
+        .skip(1)
+        .find(|dir| dir.file_name().map_or(false, |name| name == "build"))
+        .and_then(|build| build.parent())
+        .unwrap_or_else(|| {
+            panic!(
+                "OUT_DIR {} is not inside a build directory: <profile>/build/.../out",
+                out_dir.display()
+            )
+        })
         .to_path_buf()
 }
 
