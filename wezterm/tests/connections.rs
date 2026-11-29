@@ -158,3 +158,78 @@ fn a_client_that_stops_reading_stalls_no_other_and_is_dropped() {
     }
     relay.expect("screen");
 }
+
+/// The server's resident memory, in kB, as `ps` reports it.
+fn resident_kb(server: &Server) -> u64 {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &server.child.id().to_string()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "ps found no server");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_busy_pane_watched_by_clients_leaves_the_server_memory_bounded() {
+    // A pane that, once told to go, draws one frame after another in
+    // synchronized output, as a full-screen program does: the end of each
+    // frame is a change the clients are told of.
+    let server = Server::sized(
+        200,
+        50,
+        &[
+            "sh",
+            "-c",
+            r#"read go; i=0; while :; do printf '\033[?2026h\r%s\033[?2026l' $i; i=$((i+1)); done"#,
+        ],
+    );
+    let pane = server.panes()[0]["pane_id"].as_u64().unwrap();
+
+    // Clients that watch the pane and read all they are sent, as the relays
+    // of a web terminal do.
+    const RELAYS: usize = 2;
+    let mut relays: Vec<_> = (0..RELAYS).map(|_| server.relay(pane, &[])).collect();
+    for relay in &mut relays {
+        relay.expect("hello");
+    }
+    let settled = resident_kb(&server);
+
+    // The server tells each client the latest state of the pane, never a
+    // backlog of every frame it drew: its memory stays where it was however
+    // long the pane draws. The test stops at the first reading past the
+    // bound, which ends the server with it.
+    const BOUND_KB: u64 = 64 * 1024;
+    const WATCHED: Duration = Duration::from_secs(30);
+    server.cli(&["send-text", "--pane-id", &pane.to_string(), "--no-paste", "go\n"]);
+    let started = Instant::now();
+    while started.elapsed() < WATCHED {
+        let now = resident_kb(&server);
+        assert!(
+            now.saturating_sub(settled) < BOUND_KB,
+            "the server grew from {} kB to {} kB in {:?} while {} clients watched a pane \
+             drawing frames",
+            settled,
+            now,
+            started.elapsed(),
+            RELAYS
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // It answers the next request at once, and goes on telling the clients
+    // of the pane.
+    let asked = Instant::now();
+    assert_eq!(server.panes().len(), 1);
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "the server took {:?} to list its panes",
+        asked.elapsed()
+    );
+    for relay in &mut relays {
+        relay.expect("screen");
+    }
+}
