@@ -258,3 +258,165 @@ fn a_window_whose_server_stops_answering_says_so_and_closes() {
         logged
     );
 }
+
+/// The size of the X screen of `display`, in pixels.
+fn screen(display: &str) -> (u64, u64) {
+    let said = xdotool(display, &["getdisplaygeometry"]);
+    let mut sizes = said.split_whitespace().map(|n| n.parse::<u64>().unwrap());
+    (sizes.next().unwrap(), sizes.next().unwrap())
+}
+
+/// The size of the X window `id` on `display`, in pixels, as the X server
+/// has it.
+fn geometry(display: &str, id: &str) -> (u64, u64) {
+    let said = xdotool(display, &["getwindowgeometry", id]);
+    let size = said
+        .split("Geometry:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("xdotool printed no geometry: {}", said))
+        .trim();
+    let (width, height) = size.split_once('x').unwrap();
+    (width.parse().unwrap(), height.parse().unwrap())
+}
+
+/// The X windows the GUI `gui` shows on `display`, none while it shows none.
+fn shown_windows(display: &str, gui: &Value) -> Vec<String> {
+    let output = Command::new("xdotool")
+        .args(["search", "--onlyvisible", "--pid", &gui["pid"].to_string()])
+        .env("DISPLAY", display)
+        .output()
+        .expect("xdotool runs");
+    // xdotool search exits with 1 when it finds no window.
+    assert!(
+        output.status.code() == Some(0) || output.status.code() == Some(1),
+        "xdotool search: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The one X window the GUI `gui` shows on `display`, once it shows it.
+fn window_of(display: &str, gui: &Value) -> String {
+    let mut ids = wait_for("the GUI shows its window", ATTACH, || {
+        let ids = shown_windows(display, gui);
+        (!ids.is_empty()).then_some(ids)
+    });
+    assert_eq!(ids.len(), 1, "the GUI shows one window: {:?}", ids);
+    ids.remove(0)
+}
+
+#[test]
+fn each_window_attaching_to_a_tab_larger_than_its_screen_is_the_screens_size_and_sizes_its_tab_to_it() {
+    let display = display();
+    let (screen_width, screen_height) = screen(&display);
+    // Two windows of the default workspace, each with a tab of more cells
+    // than any screen a test runs on holds: the GUI shows the first in the
+    // window it opens as it attaches, and opens another for the second,
+    // whose tab it knows before it makes that window.
+    let server = Server::sized(400, 150, &["cat"]);
+    split(&server, 0, &["--right", "--cells", "60"]);
+    let second: u64 = server
+        .cli(&["spawn", "--new-window", "--", "cat"])
+        .trim()
+        .parse()
+        .unwrap();
+    let window = server.window(&display, 80, 24);
+    let gui = wait_for("a window attached, showing the default workspace", ATTACH, || {
+        windows(&server)
+            .into_iter()
+            .find(|gui| gui["workspace"] == "default")
+    });
+    // Each window takes its tab's size, as much of it as its screen holds,
+    // and its tab takes the window's.
+    let deadline = Instant::now() + ATTACH;
+    loop {
+        let shown: Vec<(u64, u64)> = shown_windows(&display, &gui)
+            .iter()
+            .map(|id| geometry(&display, id))
+            .collect();
+        let tabs = [layout(&server, 0), layout(&server, second)];
+        let sizes: Vec<(u64, u64)> = tabs
+            .iter()
+            .map(|tab| (tab["cols"].as_u64().unwrap(), tab["rows"].as_u64().unwrap()))
+            .collect();
+        if shown.len() == 2
+            && shown.iter().all(|&size| size == (screen_width, screen_height))
+            && sizes.iter().all(|&(cols, rows)| cols < 400 && rows < 150)
+        {
+            for tab in &tabs {
+                assert_fills(tab);
+            }
+            assert_eq!(
+                common::shape(&tabs[0]["root"]).matches(':').count(),
+                2,
+                "the first tab keeps its two panes: {}",
+                tabs[0]
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the windows are {:?} pixels on a screen of {}x{}, and their tabs {:?} cells; the GUI logged: {}",
+            shown,
+            screen_width,
+            screen_height,
+            sizes,
+            window.logged()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_window_of_its_screens_size_whose_font_grows_gives_its_tab_the_cells_it_then_holds() {
+    let display = display();
+    let (screen_width, screen_height) = screen(&display);
+    // A window of its screen's size: it attaches to a tab of more cells than
+    // any screen a test runs on holds, and takes as much of it as fits.
+    let server = Server::sized(400, 150, &["cat"]);
+    let window = server.window(&display, 80, 24);
+    let gui = wait_for("a window attached, showing the default workspace", ATTACH, || {
+        windows(&server)
+            .into_iter()
+            .find(|gui| gui["workspace"] == "default")
+    });
+    let id = window_of(&display, &gui);
+    let before = wait_for("the window the screen's size, and its tab smaller than it was", ATTACH, || {
+        let tab = layout(&server, 0);
+        (geometry(&display, &id) == (screen_width, screen_height)
+            && tab["cols"].as_u64().unwrap() < 400
+            && tab["rows"].as_u64().unwrap() < 150)
+            .then_some(tab)
+    });
+    // A larger font keeps the window's rows and columns, so the window asks
+    // for more pixels; the screen has none to give, and the window holds
+    // fewer cells of the larger font.
+    xdotool(&display, &["windowfocus", "--sync", &id]);
+    xdotool(&display, &["key", "--window", &id, "ctrl+equal"]);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let tab = layout(&server, 0);
+        let shown = geometry(&display, &id);
+        if tab["cols"].as_u64() < before["cols"].as_u64() && tab["rows"].as_u64() < before["rows"].as_u64() {
+            assert_eq!(shown, (screen_width, screen_height), "the window keeps its screen's size");
+            assert_fills(&tab);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window is {}x{} pixels on a screen of {}x{}, and its tab {}x{} cells, as before the font grew; the GUI logged: {}",
+            shown.0,
+            shown.1,
+            screen_width,
+            screen_height,
+            tab["cols"],
+            tab["rows"],
+            window.logged()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

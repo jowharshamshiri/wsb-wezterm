@@ -45,13 +45,36 @@ The layout is `{"root": NODE}`, and a `NODE` is a split or a pane:
 The multiplexer applies the layout in one step, and every client attached to
 the tab shows it.
 
+## A layout of another size
+
+With `--cols C --rows R`, the layout's sizes, `first_cells` and
+`first_percent`, are those of a tab of C by R cells:
+
+```console
+$ wsb-wezterm cli set-layout --pane-id 0 --cols 240 --rows 68 < layout.json
+```
+
+The multiplexer lays the layout out at that size, and then gives it the
+tab's own size as a resize does: each split's first part keeps its share of
+the cells both parts share, to the nearest cell, and each part keeps a cell
+for each of its panes and dividers. It does both in the same step, so the
+layout comes out in proportion whatever size the tab has as the layout
+reaches it, as when a desktop window sizes the tab. A layout given at the
+tab's own size comes out exactly as given.
+
+Without them, the sizes are those of the tab as the command asks. A tab
+resized while the layout's new panes are spawned gives the layout its new
+size the same way.
+
 The command refuses a layout, changing nothing and naming the reason, when:
 
 * it leaves out a pane of the tab: close the pane first, or place it;
 * it names a pane twice, or a pane that does not exist;
-* a split's sizes do not fit: every pane needs at least one cell each way,
-  and every divider one cell. The error names the split by its place, such as
-  `root.second.first`;
+* a split's sizes do not fit the size they are of: every pane needs at least
+  one cell each way, and every divider one cell. The error names the split
+  by its place, such as `root.second.first`;
+* the tab is smaller than the layout's panes and dividers need, one cell
+  each, as the command asks or once its new panes are spawned;
 * it has a field this page does not list. The layout `get-layout` prints is
   not taken back as it is, because its places, sizes and titles cannot be set.
 

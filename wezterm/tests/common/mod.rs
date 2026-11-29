@@ -217,7 +217,13 @@ impl Server {
     /// server (`wsb-wezterm connect`), its terminal `cols` by `rows` cells to
     /// start with. It shows the default workspace.
     pub fn window(&self, display: &str, cols: usize, rows: usize) -> Window {
-        let config = self.dir.path().join("window.lua");
+        // The window watches the folder of its configuration and loads it
+        // again at each change there, sizing its tabs again: the folder
+        // holds nothing else, so that the log, sockets and files of the test
+        // change nothing in it.
+        let folder = self.dir.path().join("window");
+        std::fs::create_dir(&folder).unwrap();
+        let config = folder.join("window.lua");
         std::fs::write(
             &config,
             format!(

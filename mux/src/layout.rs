@@ -28,6 +28,15 @@ pub enum LayoutNode {
     Pane(LayoutPane),
 }
 
+/// The size of a tab a layout's sizes are of, in cells. This type is used
+/// directly by the codec; take care to bump the codec version if you change
+/// it.
+#[derive(Deserialize, Serialize, PartialEq, Debug, Clone, Copy)]
+pub struct LayoutSize {
+    pub cols: usize,
+    pub rows: usize,
+}
+
 /// A pane of a layout.
 #[derive(Deserialize, Serialize, PartialEq, Debug, Clone)]
 pub struct LayoutPane {
@@ -286,12 +295,22 @@ impl Mux {
         Ok(())
     }
 
-    /// Gives the tab `tab_id` the layout `root`, sized to the tab. Every pane
-    /// already in the tab must be in the layout; panes of other tabs move in,
-    /// and the tabs they leave empty close. Fails, changing nothing, when the
-    /// layout names a pane twice, a pane that does not exist, or has sizes
-    /// that do not fit.
-    pub async fn set_tab_layout(&self, tab_id: TabId, root: LayoutNode) -> anyhow::Result<()> {
+    /// Gives the tab `tab_id` the layout `root`, sized to the tab. Its sizes
+    /// are those of a tab of `at` cells, or, without it, of the tab's size
+    /// as the layout is asked: the layout is laid out at that size, and then
+    /// takes the size the tab has as it is given, shared out as a resize
+    /// shares it, so a resize of the tab while the layout's panes are
+    /// spawned is kept. Every pane already in the tab must be in the layout;
+    /// panes of other tabs move in, and the tabs they leave empty close.
+    /// Fails, changing nothing, when the layout names a pane twice, a pane
+    /// that does not exist, has sizes that do not fit, or does not fit in
+    /// the tab.
+    pub async fn set_tab_layout(
+        &self,
+        tab_id: TabId,
+        root: LayoutNode,
+        at: Option<LayoutSize>,
+    ) -> anyhow::Result<()> {
         let tab = self
             .get_tab(tab_id)
             .ok_or_else(|| anyhow!("there is no tab {tab_id}"))?;
@@ -347,15 +366,38 @@ impl Mux {
             }
         }
 
-        let size = tab.get_size();
+        let now = tab.get_size();
         let cell = TerminalSize {
             cols: 1,
             rows: 1,
-            pixel_width: size.pixel_width / size.cols.max(1),
-            pixel_height: size.pixel_height / size.rows.max(1),
-            dpi: size.dpi,
+            pixel_width: now.pixel_width / now.cols.max(1),
+            pixel_height: now.pixel_height / now.rows.max(1),
+            dpi: now.dpi,
+        };
+        // The size the layout's sizes are of.
+        let size = match at {
+            Some(LayoutSize { cols, rows }) => {
+                if cols == 0 || rows == 0 {
+                    bail!("a layout is of a tab of {cols}x{rows} cells; a tab has cells each way");
+                }
+                cells(cols, rows, &cell)
+            }
+            None => now,
         };
         let sizes = plan(&root, &size, &cell, "root")?;
+        let fits = |tab_size: &TerminalSize| -> anyhow::Result<()> {
+            let (min_cols, min_rows) = root.min_size();
+            if tab_size.cols < min_cols || tab_size.rows < min_rows {
+                bail!(
+                    "tab {tab_id} is {}x{} cells, and the layout needs {min_cols}x{min_rows} at \
+                     least: one per pane and one per divider",
+                    tab_size.cols,
+                    tab_size.rows
+                );
+            }
+            Ok(())
+        };
+        fits(&now)?;
 
         let current = tab
             .get_active_pane()
@@ -419,6 +461,13 @@ impl Mux {
                 }
             }
         }
+        // Resized while the panes were spawned, the tab still holds them.
+        if let Err(err) = fits(&tab.get_size()) {
+            for pane in spawned {
+                self.remove_pane(pane.pane_id());
+            }
+            return Err(err);
+        }
 
         for (pane_id, from) in moving {
             if let Some(from) = self.get_tab(from) {
@@ -442,7 +491,7 @@ impl Mux {
         let id_at = |index: Option<usize>| index.map(|i| panes[i].pane_id());
         let (active, zoomed) = (id_at(active), id_at(zoomed));
         let tree = build(root, &size, &cell, &mut panes.clone().into_iter());
-        tab.set_tree(tree, active, zoomed);
+        tab.set_tree(tree, size, active, zoomed);
         Ok(())
     }
 }

@@ -1184,12 +1184,12 @@ impl SessionHandler {
                 .detach();
             }
 
-            Pdu::SetTabLayout(SetTabLayout { tab_id, root }) => {
+            Pdu::SetTabLayout(SetTabLayout { tab_id, root, size }) => {
                 spawn_into_main_thread(async move {
                     promise::spawn::spawn(async move {
                         send_response(
                             Mux::get()
-                                .set_tab_layout(tab_id, root)
+                                .set_tab_layout(tab_id, root, size)
                                 .await
                                 .map(|()| Pdu::UnitResponse(UnitResponse {})),
                         )

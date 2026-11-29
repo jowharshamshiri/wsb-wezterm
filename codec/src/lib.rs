@@ -15,7 +15,7 @@
 use anyhow::{bail, Context as _, Error};
 use config::keyassignment::{PaneDirection, ScrollbackEraseMode};
 use mux::client::{ClientId, ClientInfo, ClientRole};
-use mux::layout::LayoutNode;
+use mux::layout::{LayoutNode, LayoutSize};
 use mux::pane::PaneId;
 use mux::pane_end::{ClosedFor, PaneEnd};
 use mux::renderable::{RenderableDimensions, StableCursorPosition};
@@ -320,7 +320,7 @@ macro_rules! pdu {
 /// The overall version of the codec.
 /// This must be bumped when backwards incompatible changes
 /// are made to the types and protocol.
-pub const CODEC_VERSION: usize = 51;
+pub const CODEC_VERSION: usize = 52;
 
 // Defines the Pdu enum.
 // Each struct has an explicit identifying number.
@@ -799,11 +799,13 @@ pub struct SwapPanes {
     pub other_pane_id: PaneId,
 }
 
-/// Gives a tab a layout (`Mux::set_tab_layout`).
+/// Gives a tab a layout (`Mux::set_tab_layout`): its sizes are of a tab of
+/// `size` cells, or, without it, of the tab's.
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub struct SetTabLayout {
     pub tab_id: TabId,
     pub root: LayoutNode,
+    pub size: Option<LayoutSize>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Debug)]

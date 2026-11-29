@@ -794,6 +794,12 @@ impl Tab {
         self.inner.lock().mirror.replace(mirror);
     }
 
+    /// Whether this tab mirrors a server's tab (`set_mirror`), whose size is
+    /// the server's.
+    pub fn is_mirror(&self) -> bool {
+        self.inner.lock().mirror.is_some()
+    }
+
     /// The fewest columns and rows the tab's layout fits in: one per pane,
     /// and one per divider between them.
     pub fn min_size(&self) -> (usize, usize) {
@@ -855,13 +861,22 @@ impl Tab {
         self.inner.lock().replace_pane(pane_id, pane)
     }
 
-    /// Replaces the tab's tree with `tree`, whose splits are sized to the
-    /// tab's size (`get_size`), and resizes its panes to them. `active`
-    /// gets the focus; without it the pane that had it keeps it while it is
-    /// still in the tab, else the first pane gets it. `zoomed` is zoomed and
-    /// focused.
-    pub fn set_tree(&self, tree: Tree, active: Option<PaneId>, zoomed: Option<PaneId>) {
-        self.inner.lock().set_tree(tree, active, zoomed)
+    /// Replaces the tab's tree with `tree`, whose splits are sized to a tab
+    /// of `size`, and resizes its panes to them: when the tab is of another
+    /// size, the tree first takes the tab's, shared out as a resize shares
+    /// it, each split's first part keeping its share of the cells both parts
+    /// share, to the nearest cell. The tab holds the tree's panes and
+    /// dividers. `active` gets the focus; without it the pane that had it
+    /// keeps it while it is still in the tab, else the first pane gets it.
+    /// `zoomed` is zoomed and focused.
+    pub fn set_tree(
+        &self,
+        tree: Tree,
+        size: TerminalSize,
+        active: Option<PaneId>,
+        zoomed: Option<PaneId>,
+    ) {
+        self.inner.lock().set_tree(tree, size, active, zoomed)
     }
 
     /// Activate an adjacent pane in the specified direction.
@@ -1679,16 +1694,28 @@ impl TabInner {
         Ok(replaced)
     }
 
-    /// Replaces the tree with `tree`, whose splits are sized for this tab,
-    /// and resizes its panes to them. `active` gets the focus; without it the
-    /// pane that had it keeps it if it is still in the tab, else the first
-    /// pane gets it. `zoomed` is zoomed, and focused.
-    fn set_tree(&mut self, tree: Tree, active: Option<PaneId>, zoomed: Option<PaneId>) {
+    /// Replaces the tree with `tree`, whose splits are sized for a tab of
+    /// `built_for`, scaled to this tab's size as `resize_here` scales a tree
+    /// when it is another, and resizes its panes to them. `active` gets the
+    /// focus; without it the pane that had it keeps it if it is still in the
+    /// tab, else the first pane gets it. `zoomed` is zoomed, and focused.
+    fn set_tree(
+        &mut self,
+        mut tree: Tree,
+        built_for: TerminalSize,
+        active: Option<PaneId>,
+        zoomed: Option<PaneId>,
+    ) {
         let prior = self.get_active_pane();
         if let Some(pane) = self.zoomed.take() {
             pane.set_zoomed(false);
         }
         let size = self.size;
+        if (built_for.cols, built_for.rows) != (size.cols, size.rows) {
+            let cell = cell_dimensions(&size);
+            size_subtree(&mut tree, Axis::Cols, size.cols, &cell);
+            size_subtree(&mut tree, Axis::Rows, size.rows, &cell);
+        }
         apply_sizes_from_splits(&tree, &size);
         self.pane = Some(tree);
         let focus = zoomed
