@@ -463,6 +463,94 @@ fn a_layout_set_from_a_description_reads_back_as_the_same_tree_and_sizes() {
     }
 }
 
+/// The handlebar of a tab of 240 by 68 cells: pane 0 in 179 columns, and
+/// beside it 60 columns split in 33 rows and 34, two new panes.
+const HANDLEBAR: &str = r#"{"root": {"split": {"direction": "horizontal", "first_cells": 179,
+    "first": {"pane": {"id": 0}},
+    "second": {"split": {"direction": "vertical", "first_cells": 33,
+        "first": {"pane": {"spawn": {}}},
+        "second": {"pane": {"spawn": {}}}}}}}}"#;
+
+#[test]
+fn a_layout_of_another_size_comes_out_in_proportion_at_the_tabs_size() {
+    let server = server();
+    server.cli_with_input(
+        &["set-layout", "--pane-id", "0", "--cols", "240", "--rows", "68"],
+        HANDLEBAR,
+    );
+    // 179 of the 239 columns beside the divider are 59 of the tab's 79, and
+    // 33 of the 67 rows 11 of its 23, to the nearest cell.
+    assert_eq!(
+        tab_shape(&server, 0),
+        "(0:59x24@0,0 | (1:20x11@60,0 / 2:20x12@60,12))"
+    );
+    assert_panes_sized_as_placed(&server, 0);
+
+    // At the tab's own size the layout comes out exactly as given.
+    resize_tab(&server, 0, 240, 68);
+    server.cli_with_input(
+        &["set-layout", "--pane-id", "0", "--cols", "240", "--rows", "68"],
+        r#"{"root": {"split": {"direction": "horizontal", "first_cells": 179,
+            "first": {"pane": {"id": 0}},
+            "second": {"split": {"direction": "vertical", "first_cells": 33,
+                "first": {"pane": {"id": 1}},
+                "second": {"pane": {"id": 2}}}}}}}"#,
+    );
+    assert_eq!(
+        tab_shape(&server, 0),
+        "(0:179x68@0,0 | (1:60x33@180,0 / 2:60x34@180,34))"
+    );
+    assert_panes_sized_as_placed(&server, 0);
+}
+
+#[test]
+fn a_layout_of_another_size_that_cannot_be_set_changes_nothing_and_says_why() {
+    let server = server();
+    split(&server, 0, &["--right"]);
+    resize_tab(&server, 0, 3, 2);
+    let before = tab_shape(&server, 0);
+    let refused = |args: &[&str], layout: &str| {
+        let mut all = vec!["set-layout", "--pane-id", "0"];
+        all.extend_from_slice(args);
+        server.cli_fails(&all, layout)
+    };
+    // Three panes side by side need 5 columns, and the tab has 3.
+    let err = refused(
+        &["--cols", "240", "--rows", "68"],
+        r#"{"root": {"split": {"direction": "horizontal", "first": {"pane": {"id": 0}},
+            "second": {"split": {"direction": "horizontal", "first": {"pane": {"id": 1}},
+                "second": {"pane": {"spawn": {}}}}}}}}"#,
+    );
+    assert!(
+        err.contains("is 3x2 cells, and the layout needs 5x1 at least"),
+        "{}",
+        err
+    );
+    let two = r#"{"root": {"split": {"direction": "horizontal",
+        "first": {"pane": {"id": 0}}, "second": {"pane": {"id": 1}}}}}"#;
+    let err = refused(&["--cols", "0", "--rows", "68"], two);
+    assert!(
+        err.contains("a layout is of a tab of 0x68 cells; a tab has cells each way"),
+        "{}",
+        err
+    );
+    // The sizes are checked at the size they are of.
+    let err = refused(
+        &["--cols", "240", "--rows", "68"],
+        r#"{"root": {"split": {"direction": "horizontal", "first_cells": 239,
+            "first": {"pane": {"id": 0}}, "second": {"pane": {"id": 1}}}}}"#,
+    );
+    assert!(
+        err.contains("root divides 240 columns: its first part can have 1 to 238, not 239"),
+        "{}",
+        err
+    );
+    let err = refused(&["--cols", "240"], two);
+    assert!(err.contains("--rows"), "{}", err);
+    assert_eq!(tab_shape(&server, 0), before);
+    assert_eq!(server.panes().len(), 2);
+}
+
 fn find_pane(node: &Value, id: u64) -> Option<Value> {
     if let Some(pane) = node.get("pane") {
         return (pane["id"] == id).then(|| pane.clone());

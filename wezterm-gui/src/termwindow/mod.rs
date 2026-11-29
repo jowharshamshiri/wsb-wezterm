@@ -388,6 +388,19 @@ pub struct TermWindow {
     pub dimensions: Dimensions,
     pub window_state: WindowState,
     pub resizes_pending: usize,
+    /// The window's dimensions as the window system last gave them: those it
+    /// was made with, or of its last resize.
+    system_dimensions: Dimensions,
+    /// Whether the window asked the window system for a size
+    /// (`apply_dimensions`) that no resize has answered yet. When the system
+    /// completes the request with none, as when the size asked is bounded to
+    /// the screen's and the window already has that, the window is still
+    /// `system_dimensions`, and its tabs take that size again.
+    size_unconfirmed: bool,
+    /// Whether the window has taken the size of a tab mirroring a server's
+    /// (`tab_added`): it takes the first such tab's, and gives its own to
+    /// every other tab.
+    took_tab_size: bool,
     is_repaint_pending: bool,
     /// The size, in pixels, at which painting was last refused because
     /// the renderer cannot draw a window that large; see
@@ -621,13 +634,12 @@ impl TermWindow {
         let fontconfig = Rc::new(FontConfiguration::new(Some(config.clone()), dpi)?);
 
         let mux = Mux::get();
-        let size = match mux.get_active_tab_for_window(mux_window_id) {
-            Some(tab) => tab.get_size(),
-            None => {
-                log::debug!("new_window has no tabs... yet?");
-                Default::default()
-            }
-        };
+        // The window is made at the configured initial size, and then takes
+        // its tab's size by asking the window system for it
+        // (`tab_added`), as it does when its tab is loaded after it: the
+        // system gives it at most its screen's size, and the tab takes the
+        // size the window then has, whichever came first, window or tab.
+        let size = config.initial_size(dpi as u32, None);
         let physical_rows = size.rows as usize;
         let physical_cols = size.cols as usize;
 
@@ -650,23 +662,6 @@ impl TermWindow {
             pixel_height: (render_metrics.cell_size.height as usize * physical_rows),
             dpi: dpi as u32,
         };
-
-        if terminal_size != size {
-            // DPI is different from the default assumed DPI when the mux
-            // created the pty. We need to inform the kernel of the revised
-            // pixel geometry now
-            log::trace!(
-                "Initial geometry was {:?} but dpi-adjusted geometry \
-                        is {:?}; update the kernel pixel geometry for the ptys!",
-                size,
-                terminal_size,
-            );
-            if let Some(window) = mux.get_window(mux_window_id) {
-                for tab in window.iter_tabs() {
-                    tab.resize(terminal_size);
-                }
-            };
-        }
 
         let h_context = DimensionContext {
             dpi: dpi as f32,
@@ -735,6 +730,9 @@ impl TermWindow {
             dimensions,
             window_state: WindowState::default(),
             resizes_pending: 0,
+            system_dimensions: dimensions,
+            size_unconfirmed: false,
+            took_tab_size: false,
             is_repaint_pending: false,
             refused_paint_size: None,
             pending_scale_changes: LinkedList::new(),
@@ -921,6 +919,9 @@ impl TermWindow {
             myself.load_os_parameters();
             window.show();
             myself.subscribe_to_pane_updates();
+            // A tab loaded after the window is sized as it is added
+            // (`TabAddedToWindow`).
+            myself.size_shown_tabs(&window)?;
             myself.emit_window_event("window-config-reloaded", None);
             myself.emit_status_event();
         }
@@ -995,6 +996,15 @@ impl TermWindow {
             }
             WindowEvent::SetInnerSizeCompleted => {
                 self.resizes_pending -= 1;
+                if self.resizes_pending == 0 && self.size_unconfirmed {
+                    // The window system gave the window no size it asked
+                    // for: the window and its tabs are the size it has.
+                    self.size_unconfirmed = false;
+                    if self.dimensions != self.system_dimensions {
+                        let dimensions = self.system_dimensions;
+                        self.apply_dimensions(&dimensions, None, window);
+                    }
+                }
                 if self.is_repaint_pending {
                     self.is_repaint_pending = false;
                     if self.webgpu.is_some() {
@@ -1335,30 +1345,8 @@ impl TermWindow {
                     tab_id,
                 } => {
                     let mux = Mux::get();
-                    let mut size = self.terminal_size;
                     if let Some(tab) = mux.get_tab(tab_id) {
-                        // If we attached to a remote domain and loaded in
-                        // a tab async, we need to fixup its size, either
-                        // by resizing it or resizes ourselves.
-                        // The strategy here is to adjust both by taking
-                        // the maximal size in both horizontal and vertical
-                        // dimensions and applying that. In practice that
-                        // means that a new local client will resize larger
-                        // to adjust to the size of an existing client.
-                        let tab_size = tab.get_size();
-                        size.rows = size.rows.max(tab_size.rows);
-                        size.cols = size.cols.max(tab_size.cols);
-
-                        if size.rows != self.terminal_size.rows
-                            || size.cols != self.terminal_size.cols
-                            || size.pixel_width != self.terminal_size.pixel_width
-                            || size.pixel_height != self.terminal_size.pixel_height
-                        {
-                            self.set_window_size(size, window)?;
-                        } else if tab_size.dpi == 0 {
-                            log::debug!("fixup dpi in newly added tab");
-                            tab.resize(self.terminal_size);
-                        }
+                        self.tab_added(&tab, window)?;
                     }
                 }
                 MuxNotification::PaneOutput(pane_id) => {
@@ -1423,12 +1411,7 @@ impl TermWindow {
                 self.invalidate_fancy_tab_bar();
                 self.invalidate_modal();
 
-                let mux = Mux::get();
-                if let Some(window) = mux.get_window(self.mux_window_id) {
-                    for tab in window.iter_tabs() {
-                        tab.resize(self.terminal_size);
-                    }
-                };
+                self.size_shown_tabs(window)?;
                 self.update_title();
                 window.invalidate();
             }

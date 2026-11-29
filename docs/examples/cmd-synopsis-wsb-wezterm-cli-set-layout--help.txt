@@ -5,4 +5,6 @@ Usage: wsb-wezterm cli set-layout [OPTIONS]
 Options:
       --tab-id <TAB_ID>    The tab to arrange. The default is the tab of `--pane-id`
       --pane-id <PANE_ID>  Arrange the tab that holds this pane. The default is the current pane, from the environment variable WSB_WEZTERM_PANE
+      --cols <COLS>        The columns of the tab the layout's sizes are of: the multiplexer lays the layout out at `--cols` by `--rows`, and then gives it the tab's own size, as a resize does. The default is the tab's size
+      --rows <ROWS>        The rows of the tab the layout's sizes are of, with `--cols`
   -h, --help               Print help

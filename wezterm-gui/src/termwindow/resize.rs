@@ -2,8 +2,10 @@ use crate::resize_increment_calculator::ResizeIncrementCalculator;
 use crate::utilsprites::RenderMetrics;
 use ::window::{Dimensions, ResizeIncrement, Window, WindowOps, WindowState};
 use config::{ConfigHandle, DimensionContext};
+use mux::tab::Tab;
 use mux::Mux;
 use std::rc::Rc;
+use std::sync::Arc;
 use wezterm_font::FontConfiguration;
 use wezterm_term::TerminalSize;
 
@@ -41,6 +43,9 @@ impl super::TermWindow {
             log::trace!("new dimensions are zero: NOP!");
             return;
         }
+        // The window system answered: the window is this size.
+        self.system_dimensions = dimensions;
+        self.size_unconfirmed = false;
         if self.dimensions == dimensions && self.window_state == window_state {
             // It didn't really change
             log::trace!("dimensions didn't change NOP!");
@@ -292,10 +297,16 @@ impl super::TermWindow {
 
         self.terminal_size = size;
 
+        // The window gives its tabs its size: a tab mirroring a server's
+        // only once the window has taken such a tab's size (`tab_added`);
+        // until then the window's size is the one it was made with, which no
+        // server's tab has asked for.
         let mux = Mux::get();
         if let Some(window) = mux.get_window(self.mux_window_id) {
             for tab in window.iter_tabs() {
-                tab.resize(size);
+                if self.took_tab_size || !tab.is_mirror() {
+                    tab.resize(size);
+                }
             }
         };
         self.resize_overlays();
@@ -337,6 +348,7 @@ impl super::TermWindow {
                 // pixel geometry which is considered to be a user-driven resize.
                 // Stashing the dimensions here avoids that misconception.
                 self.dimensions = dims;
+                self.size_unconfirmed = true;
                 self.set_inner_size(window, dims.pixel_width, dims.pixel_height);
             }
         }
@@ -470,6 +482,81 @@ impl super::TermWindow {
         self.pending_scale_changes
             .push_back(ScaleChange::Absolute(1.0));
         self.apply_pending_scale_changes();
+    }
+
+    /// Sizes the tabs the window shows, as when each is added to it
+    /// (`tab_added`), its active tab first: when the window is made, and when
+    /// it comes to show another mux window.
+    pub fn size_shown_tabs(&mut self, window: &Window) -> anyhow::Result<()> {
+        let mux = Mux::get();
+        let active = mux.get_active_tab_for_window(self.mux_window_id);
+        let mut tabs: Vec<Arc<Tab>> = active.iter().cloned().collect();
+        if let Some(mux_window) = mux.get_window(self.mux_window_id) {
+            for tab in mux_window.iter_tabs() {
+                if !tabs.iter().any(|shown| shown.tab_id() == tab.tab_id()) {
+                    tabs.push(Arc::clone(tab));
+                }
+            }
+        }
+        for tab in tabs {
+            self.tab_added(&tab, window)?;
+        }
+        Ok(())
+    }
+
+    /// Sizes `tab`, added to the window. A window sizes the tabs it shows,
+    /// but a tab mirroring a server's has a size of its own, as a local tab,
+    /// made at the window's size, has not: the window takes the size of the
+    /// first such tab (`take_tab_size`), and gives its own to every other.
+    pub fn tab_added(&mut self, tab: &Arc<Tab>, window: &Window) -> anyhow::Result<()> {
+        if tab.is_mirror() && !self.took_tab_size {
+            self.take_tab_size(tab, window)
+        } else {
+            self.give_size_to_tab(tab);
+            Ok(())
+        }
+    }
+
+    /// The window takes the size of `tab`: it asks the window system for the
+    /// tab's rows and columns (`set_window_size`), which gives it at most
+    /// its screen's size, and its tabs take the size it is then given. Of
+    /// the tab's rows and columns already, it gives its tabs its own size.
+    fn take_tab_size(&mut self, tab: &Arc<Tab>, window: &Window) -> anyhow::Result<()> {
+        self.took_tab_size = true;
+        let tab_size = tab.get_size();
+        log::debug!(
+            "window {} takes the size of tab {}, {}x{}",
+            self.mux_window_id,
+            tab.tab_id(),
+            tab_size.cols,
+            tab_size.rows
+        );
+        if (tab_size.rows, tab_size.cols) != (self.terminal_size.rows, self.terminal_size.cols) {
+            let mut size = self.terminal_size;
+            size.rows = tab_size.rows;
+            size.cols = tab_size.cols;
+            return self.set_window_size(size, window);
+        }
+        if let Some(mux_window) = Mux::get().get_window(self.mux_window_id) {
+            for tab in mux_window.iter_tabs() {
+                self.give_size_to_tab(tab);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives `tab` the window's size, unless it has it.
+    pub fn give_size_to_tab(&self, tab: &Arc<Tab>) {
+        if tab.get_size() != self.terminal_size {
+            log::debug!(
+                "window {} gives tab {} its size, {}x{}",
+                self.mux_window_id,
+                tab.tab_id(),
+                self.terminal_size.cols,
+                self.terminal_size.rows
+            );
+            tab.resize(self.terminal_size);
+        }
     }
 
     pub fn set_window_size(&mut self, size: TerminalSize, window: &Window) -> anyhow::Result<()> {
