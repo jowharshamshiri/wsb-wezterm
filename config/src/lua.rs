@@ -884,7 +884,8 @@ mod test {
             .unwrap_err();
         assert!(
             err.to_string().contains("module 'wezterm' not found"),
-            "{err}"
+            "{}",
+            err
         );
         Ok(())
     }

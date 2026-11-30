@@ -783,12 +783,8 @@ fn delegate_to_gui(saver: UmaskSaver) -> anyhow::Result<()> {
     // Restore the original umask
     drop(saver);
 
-    let exe_name = config::identity::GUI_PROGRAM;
-
-    let exe = std::env::current_exe()?
-        .parent()
-        .ok_or_else(|| anyhow!("exe has no parent dir!?"))?
-        .join(exe_name);
+    let exe = config::identity::own_program(config::identity::GUI_PROGRAM)
+        .context("finding the GUI program")?;
 
     let mut cmd = Command::new(exe);
     if cfg!(windows) {

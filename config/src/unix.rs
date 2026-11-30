@@ -117,9 +117,7 @@ impl UnixDomain {
         match self.serve_command.as_ref() {
             Some(cmd) => Ok(cmd.iter().map(Into::into).collect()),
             None => Ok(vec![
-                std::env::current_exe()?
-                    .with_file_name(crate::identity::MUX_SERVER_PROGRAM)
-                    .into_os_string(),
+                crate::identity::own_program(crate::identity::MUX_SERVER_PROGRAM)?.into_os_string(),
                 OsString::from("--daemonize"),
             ]),
         }
