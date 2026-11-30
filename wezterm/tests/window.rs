@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{assert_fills, display, layout, sized_by_window, split, Server, WAIT};
+use common::{assert_fills, display, layout, sized_by_window, split, Forwarder, Server, WAIT};
 use serde_json::{json, Value};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -208,55 +208,209 @@ fn wait_for_exit(window: &mut common::Window, wait: Duration) {
     }
 }
 
+/// A server that dies, leaving its socket behind with nothing listening:
+/// the window's connection ends, nothing answers on the socket, and the
+/// window says it lost the server and closes. (A server stopped by SIGTERM
+/// closes its panes first, and a window whose panes all close closes for
+/// that, before its connection ends.)
 #[test]
-fn a_window_whose_server_stops_says_so_and_closes() {
+fn a_window_whose_server_dies_says_so_and_closes() {
     let display = display();
     let mut server = Server::sized(80, 24, &["cat"]);
     let mut window = server.window(&display, 80, 24);
     wait_for("a window attached", ATTACH, || windows(&server).pop());
 
-    signal(&server, "TERM");
+    signal(&server, "KILL");
     server.child.wait().unwrap();
     wait_for_exit(&mut window, WAIT);
     let logged = window.logged();
     assert!(
-        logged.contains("lost the terminal server, so its windows close"),
+        logged.contains("the connection to the terminal server ended")
+            && logged.contains("lost the terminal server, so its windows close")
+            && logged.contains("Connection refused"),
         "{}",
         logged
     );
 }
 
+/// A server paused for longer than a command waits on one, with a window's
+/// request waiting on it: the window waits for it on the same connection,
+/// and once it runs again the request is answered and the window is as it
+/// was.
 #[test]
-fn a_window_whose_server_stops_answering_says_so_and_closes() {
+fn a_window_whose_server_pauses_waits_for_it_and_keeps_its_window() {
     let display = display();
     let server = Server::sized(80, 24, &["cat"]);
     let mut window = server.window(&display, 80, 24);
     let gui = wait_for("a window attached", ATTACH, || windows(&server).pop());
-    let found = xdotool(
-        &display,
-        &[
-            "search",
-            "--sync",
-            "--onlyvisible",
-            "--pid",
-            &gui["pid"].to_string(),
-        ],
-    );
-    let id = found.split_whitespace().next().unwrap().to_string();
+    let id = window_of(&display, &gui);
+    let shown = layout(&server, 0);
 
     // The server stops, with its connection open; the window then asks it
     // to resize its tab, and no answer comes.
     signal(&server, "STOP");
-    xdotool(&display, &["windowsize", "--sync", &id, "1000", "700"]);
-    wait_for_exit(&mut window, codec::STALL_LIMIT + WAIT);
-    let logged = window.logged();
+    xdotool(&display, &["windowsize", "--sync", &id, "1400", "900"]);
+    std::thread::sleep(codec::STALL_LIMIT + Duration::from_secs(5));
+    let still = window.child.try_wait().unwrap();
     signal(&server, "CONT");
     assert!(
-        logged.contains("the server answered nothing for")
-            && logged.contains("lost the terminal server, so its windows close"),
+        still.is_none(),
+        "the window closed while its server was paused: {}",
+        window.logged()
+    );
+
+    let resized = wait_for("the window's resize reached the tab", WAIT, || {
+        let tab = layout(&server, 0);
+        (tab["cols"] != shown["cols"] || tab["rows"] != shown["rows"]).then_some(tab)
+    });
+    assert_fills(&resized);
+    assert_eq!(shown_windows(&display, &gui), vec![id]);
+    // It neither gave the server up nor connected to it again.
+    let logged = window.logged();
+    assert!(
+        !logged.contains("the server answered nothing")
+            && !logged.contains("the connection to the terminal server ended")
+            && !logged.contains("lost the terminal server"),
         "{}",
         logged
     );
+}
+
+/// A window whose connection ends while its server runs connects again, to
+/// the same server, and keeps its window on the same tab: the server lists
+/// it again, as the GUI showing the default workspace, and the window still
+/// sizes the tab.
+#[test]
+fn a_window_whose_connection_ends_while_its_server_runs_connects_again_and_keeps_its_window() {
+    let display = display();
+    let server = Server::sized(80, 24, &["cat"]);
+    let forwarder = Forwarder::new(server.socket(), &server.dir().join("f"));
+    let window = server.window_on(&display, 80, 24, forwarder.path());
+    let gui = wait_for("a window attached", ATTACH, || windows(&server).pop());
+    let id = window_of(&display, &gui);
+    let shown = layout(&server, 0);
+    assert_eq!(forwarder.passed(), 1);
+
+    forwarder.cut();
+    wait_for("the window attached again", WAIT, || {
+        window
+            .logged()
+            .contains("attached to the terminal server again")
+            .then_some(())
+    });
+    assert_eq!(forwarder.passed(), 2, "{}", window.logged());
+    let listed = wait_for("the server listed the window again", WAIT, || {
+        let listed = windows(&server);
+        (listed.len() == 1 && listed[0]["workspace"] == "default").then_some(listed)
+    });
+    assert_eq!(listed[0]["pid"], gui["pid"]);
+    assert_eq!(shown_windows(&display, &gui), vec![id.clone()]);
+
+    xdotool(&display, &["windowsize", "--sync", &id, "1400", "900"]);
+    let resized = wait_for("the window's resize reached the tab", WAIT, || {
+        let tab = layout(&server, 0);
+        (tab["cols"] != shown["cols"] || tab["rows"] != shown["rows"]).then_some(tab)
+    });
+    assert_fills(&resized);
+    let logged = window.logged();
+    assert!(
+        logged.contains("the connection to the terminal server ended")
+            && !logged.contains("lost the terminal server"),
+        "{}",
+        logged
+    );
+}
+
+/// A window whose connection ends, and whose socket then reaches another
+/// server, has lost the server it showed: it says so and closes, rather than
+/// showing another server's panes in its windows.
+#[test]
+fn a_window_whose_socket_reaches_another_server_says_so_and_closes() {
+    let display = display();
+    let server = Server::sized(80, 24, &["cat"]);
+    let other = Server::sized(80, 24, &["cat"]);
+    let forwarder = Forwarder::new(server.socket(), &server.dir().join("f"));
+    let mut window = server.window_on(&display, 80, 24, forwarder.path());
+    wait_for("a window attached", ATTACH, || windows(&server).pop());
+
+    forwarder.pass_to(other.socket());
+    forwarder.cut();
+    wait_for_exit(&mut window, WAIT);
+    let logged = window.logged();
+    assert!(
+        logged.contains("lost the terminal server, so its windows close")
+            && logged.contains("another process than the one the windows showed"),
+        "{}",
+        logged
+    );
+    assert_eq!(windows(&other), Vec::<Value>::new());
+}
+
+/// Send `signal` to the window's process.
+fn signal_window(window: &common::Window, signal: &str) {
+    let status = Command::new("kill")
+        .args([&format!("-{}", signal), &window.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill -{} failed", signal);
+}
+
+/// A window paused for a minute, as an operating system pauses a program
+/// whose windows are hidden or whose display sleeps, while its pane writes
+/// far more than the socket holds: the server keeps it, and once it runs
+/// again it shows the same window, on the same tab, which it still sizes.
+#[test]
+fn a_window_paused_for_a_minute_keeps_its_window_and_its_server() {
+    const PAUSE: Duration = Duration::from_secs(60);
+    let display = display();
+    let server = Server::sized(
+        80,
+        24,
+        &["sh", "-c", "while :; do seq 1 3000; sleep 0.1; done"],
+    );
+    let mut window = server.window(&display, 80, 24);
+    let gui = wait_for("a window attached", ATTACH, || windows(&server).pop());
+    let id = window_of(&display, &gui);
+    let shown = layout(&server, 0);
+
+    signal_window(&window, "STOP");
+    std::thread::sleep(PAUSE);
+    signal_window(&window, "CONT");
+
+    // The window runs on, attached, for as long as the server would have
+    // taken to drop it and the window to close.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Some(status) = window.child.try_wait().unwrap() {
+            panic!(
+                "the window closed ({status}) after its pause; it logged: {}\nthe server logged: {}",
+                window.logged(),
+                server.logged()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        windows(&server)
+            .iter()
+            .map(|client| client["pid"].clone())
+            .collect::<Vec<_>>(),
+        vec![gui["pid"].clone()],
+        "the server lists the paused window; it logged: {}",
+        server.logged()
+    );
+    assert_eq!(shown_windows(&display, &gui), vec![id.clone()]);
+
+    // The same window still sizes the same tab.
+    xdotool(&display, &["windowsize", "--sync", &id, "1400", "900"]);
+    let resized = wait_for("the window's resize reached the tab", WAIT, || {
+        let tab = layout(&server, 0);
+        (tab["cols"] != shown["cols"] || tab["rows"] != shown["rows"]).then_some(tab)
+    });
+    assert_fills(&resized);
+    assert!(window.child.try_wait().unwrap().is_none());
+    let logged = server.logged();
+    assert!(!logged.contains("dropping"), "{}", logged);
 }
 
 /// The size of the X screen of `display`, in pixels.

@@ -17,6 +17,11 @@ use url::Url;
 use wezterm_term::terminal::Alert;
 use wezterm_term::StableRowIndex;
 
+lazy_static::lazy_static! {
+    /// This server process, as `GetCodecVersionResponse` names it.
+    static ref SERVER_INSTANCE: String = uuid::Uuid::new_v4().to_string();
+}
+
 #[derive(Clone)]
 pub struct PduSender {
     func: Arc<dyn Fn(DecodedPdu) -> anyhow::Result<()> + Send + Sync>,
@@ -46,10 +51,23 @@ pub(crate) struct PerPane {
     sent_initial_palette: bool,
     seqno: SequenceNo,
     config_generation: usize,
-    pub(crate) notifications: Vec<Alert>,
+    /// The pane's alerts the client is yet to be sent, each kind once.
+    notifications: Vec<Alert>,
 }
 
 impl PerPane {
+    /// Keep `alert` for the client, in place of an older one it replaces.
+    pub(crate) fn alert(&mut self, alert: Alert) {
+        self.notifications
+            .retain(|older| !crate::dispatch::alert_replaces(&alert, older));
+        self.notifications.push(alert);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting_alerts(&self) -> &[Alert] {
+        &self.notifications
+    }
+
     fn compute_changes(
         &mut self,
         pane: &Arc<dyn Pane>,
@@ -171,12 +189,12 @@ fn maybe_push_pane_changes(
         // in the palette that we need to push down, so we
         // synthesize a palette change notification to let
         // the client know
-        per_pane.notifications.push(Alert::PaletteChanged);
+        per_pane.alert(Alert::PaletteChanged);
         per_pane.sent_initial_palette = true;
     }
 
     if !per_pane.sent_initial_palette {
-        per_pane.notifications.push(Alert::PaletteChanged);
+        per_pane.alert(Alert::PaletteChanged);
         per_pane.sent_initial_palette = true;
     }
     for alert in per_pane.notifications.drain(..) {
@@ -214,6 +232,8 @@ pub struct SessionHandler {
 impl Drop for SessionHandler {
     fn drop(&mut self) {
         if let Some(client_id) = self.client_id.take() {
+            // A client that connected again has registered its id from its
+            // new session, which this leaves registered.
             let mux = Mux::get();
             mux.unregister_client(&client_id);
         }
@@ -974,6 +994,7 @@ impl SessionHandler {
                             executable_path,
                             config_file_path: std::env::var_os("WSB_WEZTERM_CONFIG_FILE")
                                 .map(Into::into),
+                            server_instance: SERVER_INSTANCE.clone(),
                         })))
                     }
                 }

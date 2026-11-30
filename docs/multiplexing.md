@@ -108,6 +108,11 @@ and then run:
 $ wsb-wezterm connect unix
 ```
 
+A window whose connection to the server ends while the server runs connects
+to it again, without starting a server, and keeps its windows, tabs and panes.
+Its windows close only once the server has gone: its socket is gone or refuses
+connections, or another server answers on it.
+
 Note that in earlier versions of WezTerm, a `connect_automatically` domain
 option was shown as the way to connect on startup.  Using
 `default_gui_startup_args` is recommended instead as it works more reliably.

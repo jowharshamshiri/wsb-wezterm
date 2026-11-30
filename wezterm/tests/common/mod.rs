@@ -105,6 +105,39 @@ impl Server {
         &self.socket
     }
 
+    /// The server's own folder, which ends with it.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// What the server has logged so far: its log file, named for its
+    /// process, under its runtime folder, which the server makes only once
+    /// it logs something.
+    pub fn logged(&self) -> String {
+        let name = format!("-log-{}.txt", self.child.id());
+        fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+            for entry in std::fs::read_dir(dir).ok()? {
+                let path = entry.ok()?.path();
+                if path.is_dir() {
+                    if let Some(found) = find(&path, name) {
+                        return Some(found);
+                    }
+                } else if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(name))
+                {
+                    return Some(path);
+                }
+            }
+            None
+        }
+        match find(self.dir.path(), &name) {
+            Some(log) => std::fs::read_to_string(log).unwrap(),
+            None => String::new(),
+        }
+    }
+
     pub fn wezterm(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wsb-wezterm"));
         command.arg("--config-file").arg(&self.config);
@@ -217,6 +250,12 @@ impl Server {
     /// server (`wsb-wezterm connect`), its terminal `cols` by `rows` cells to
     /// start with. It shows the default workspace.
     pub fn window(&self, display: &str, cols: usize, rows: usize) -> Window {
+        self.window_on(display, cols, rows, &self.socket)
+    }
+
+    /// A window as `window` makes, whose domain connects to the unix socket
+    /// `socket`, which passes its connections on to this server.
+    pub fn window_on(&self, display: &str, cols: usize, rows: usize, socket: &Path) -> Window {
         // The window watches the folder of its configuration and loads it
         // again at each change there, sizing its tabs again: the folder
         // holds nothing else, so that the log, sockets and files of the test
@@ -229,7 +268,7 @@ impl Server {
             format!(
                 "return {{ unix_domains = {{ {{ name = 't', socket_path = '{}' }} }}, \
                  initial_cols = {cols}, initial_rows = {rows} }}\n",
-                self.socket.display()
+                socket.display()
             ),
         )
         .unwrap();
@@ -542,4 +581,87 @@ pub fn split(server: &Server, pane: u64, args: &[&str]) -> u64 {
     let pane = pane.to_string();
     let out = server.cli(&[&["split-pane", "--pane-id", &pane], args].concat());
     out.trim().parse().unwrap()
+}
+
+/// A unix socket that passes each connection made to it on to a server's
+/// socket, copying both ways, until it is told to cut the connections it
+/// passes: the server runs on, and a client sees its connection end.
+pub struct Forwarder {
+    path: PathBuf,
+    state: Arc<std::sync::Mutex<Forwarding>>,
+}
+
+struct Forwarding {
+    /// The server socket the next connection is passed to.
+    to: PathBuf,
+    /// Both ends of each connection passed, to cut.
+    passed: Vec<std::os::unix::net::UnixStream>,
+    /// How many connections it has passed.
+    count: usize,
+}
+
+impl Forwarder {
+    /// A socket at `path` passing connections on to the server socket `to`.
+    pub fn new(to: &Path, path: &Path) -> Self {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        let listener = UnixListener::bind(path).unwrap();
+        let state = Arc::new(std::sync::Mutex::new(Forwarding {
+            to: to.to_path_buf(),
+            passed: vec![],
+            count: 0,
+        }));
+        std::thread::spawn({
+            let state = Arc::clone(&state);
+            move || {
+                for client in listener.incoming() {
+                    let Ok(client) = client else { break };
+                    let to = state.lock().unwrap().to.clone();
+                    let Ok(server) = UnixStream::connect(&to) else {
+                        continue;
+                    };
+                    {
+                        let mut state = state.lock().unwrap();
+                        state.passed.push(client.try_clone().unwrap());
+                        state.passed.push(server.try_clone().unwrap());
+                        state.count += 1;
+                    }
+                    for (mut from, mut into) in [
+                        (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                        (server, client),
+                    ] {
+                        std::thread::spawn(move || {
+                            std::io::copy(&mut from, &mut into).ok();
+                            into.shutdown(std::net::Shutdown::Write).ok();
+                        });
+                    }
+                }
+            }
+        });
+        Self {
+            path: path.to_path_buf(),
+            state,
+        }
+    }
+
+    /// Where clients connect.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// End every connection passed so far, at both ends.
+    pub fn cut(&self) {
+        for stream in self.state.lock().unwrap().passed.drain(..) {
+            stream.shutdown(std::net::Shutdown::Both).ok();
+        }
+    }
+
+    /// Pass the connections made from now on to the server socket `to`.
+    pub fn pass_to(&self, to: &Path) {
+        self.state.lock().unwrap().to = to.to_path_buf();
+    }
+
+    /// How many connections it has passed.
+    pub fn passed(&self) -> usize {
+        self.state.lock().unwrap().count
+    }
 }

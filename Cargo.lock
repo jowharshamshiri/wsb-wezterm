@@ -7415,6 +7415,7 @@ dependencies = [
  "smol",
  "termwiz",
  "url",
+ "uuid",
  "wezterm-client",
  "wezterm-term",
  "wezterm-uds",

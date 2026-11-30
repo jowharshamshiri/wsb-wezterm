@@ -41,6 +41,18 @@ fn end_once(server: &Server, pane: u64, what: &str, done: impl Fn(&Value) -> boo
     }
 }
 
+/// Whether the server keeps an end of `pane` closed by a client, now.
+fn closed_by_a_client(server: &Server, pane: u64) -> bool {
+    let output = server
+        .wezterm()
+        .args(["cli", "--no-auto-start", "pane-end", "--pane-id"])
+        .arg(pane.to_string())
+        .output()
+        .unwrap();
+    output.status.success()
+        && !serde_json::from_slice::<Value>(&output.stdout).unwrap()["closed"].is_null()
+}
+
 fn spawn(server: &Server, program: &[&str]) -> u64 {
     server
         .cli(&[&["spawn", "--new-window", "--"], program].concat())
@@ -203,7 +215,7 @@ fn a_server_stopped_by_a_signal_closes_its_panes_naming_it_and_waits_for_them() 
 fn a_tab_a_window_closes_names_the_tab_and_the_window_as_client() {
     let display = display();
     let server = Server::sized(80, 24, &["cat"]);
-    let _window = server.window(&display, 80, 24);
+    let window = server.window(&display, 80, 24);
     let deadline = Instant::now() + ATTACH;
     let gui_pid = loop {
         let clients: Vec<Value> =
@@ -219,19 +231,36 @@ fn a_tab_a_window_closes_names_the_tab_and_the_window_as_client() {
         &["search", "--sync", "--pid", &gui_pid.to_string()],
     );
     let window_id = window_id.lines().next().unwrap().to_string();
-    // Close the tab, and answer the window's question whether to.
-    xdotool(
-        &display,
-        &[
-            "key",
-            "--window",
-            &window_id,
-            "--clearmodifiers",
-            "ctrl+shift+w",
-        ],
-    );
-    std::thread::sleep(Duration::from_secs(1));
-    xdotool(&display, &["key", "--window", &window_id, "y"]);
+    // Close the tab, and answer the window's question whether to. The window
+    // shows its tab a while after the server lists it, and the question a
+    // while after the key, longer on a busy machine: ask and answer until
+    // the tab closes. An answer sent before the question shows is typed into
+    // the pane, which runs `cat`, and keys sent after the window closed go
+    // nowhere.
+    let deadline = Instant::now() + WAIT;
+    while !closed_by_a_client(&server, 0) {
+        assert!(
+            Instant::now() < deadline,
+            "the window never closed its tab; it logged: {}",
+            window.logged()
+        );
+        let key = |keys: &[&str]| {
+            Command::new("xdotool")
+                .args(["key", "--window", &window_id])
+                .args(keys)
+                .env("DISPLAY", &display)
+                .output()
+                .expect("xdotool runs");
+        };
+        key(&["--clearmodifiers", "ctrl+shift+w"]);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            if closed_by_a_client(&server, 0) {
+                break;
+            }
+            key(&["y"]);
+        }
+    }
 
     let end = end_once(&server, 0, "its program's end", |end| {
         !end["program"].is_null()
