@@ -320,7 +320,7 @@ macro_rules! pdu {
 /// The overall version of the codec.
 /// This must be bumped when backwards incompatible changes
 /// are made to the types and protocol.
-pub const CODEC_VERSION: usize = 52;
+pub const CODEC_VERSION: usize = 53;
 
 // Defines the Pdu enum.
 // Each struct has an explicit identifying number.
@@ -442,6 +442,10 @@ pub struct GetCodecVersionResponse {
     pub version_string: String,
     pub executable_path: PathBuf,
     pub config_file_path: Option<PathBuf>,
+    /// Which server process answers: an id each server picks as it starts,
+    /// so that a client connecting again can tell the server it had from
+    /// another that has since taken its socket.
+    pub server_instance: String,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Debug)]

@@ -16,8 +16,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-/// How long a server waits on a client that accepts nothing it sends before
-/// it drops the client (the server's own limit).
+/// How long a client waits on a server that answers nothing (the client's
+/// own limit), which a server waits on a client far longer than.
 const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 fn encode(pdu: Pdu, serial: u64) -> Vec<u8> {
@@ -77,16 +77,18 @@ fn a_client_sending_while_its_replies_wait_is_read_and_answered() {
 }
 
 #[test]
-fn a_client_that_stops_reading_stalls_no_other_and_is_dropped() {
-    // A pane that prints without pause, as a busy session does: every
-    // client is sent its changes.
+fn a_client_that_stops_reading_stalls_no_other_and_is_kept_until_it_closes() {
+    // A pane that prints without pause, as a busy session does, and gives
+    // itself a new long title each line: every client is sent its changes
+    // and told of each title.
     let server = Server::sized(
         80,
         24,
         &[
             "sh",
             "-c",
-            "while :; do echo \"$RANDOM $RANDOM $RANDOM\"; done",
+            "t=$(printf '%0500d' 0); while :; do printf '\\033]0;%s %s\\007' $RANDOM \"$t\"; \
+             echo \"$RANDOM $RANDOM $RANDOM\"; done",
         ],
     );
     let pane = server.panes()[0]["pane_id"].as_u64().unwrap();
@@ -94,7 +96,7 @@ fn a_client_that_stops_reading_stalls_no_other_and_is_dropped() {
     relay.expect("hello");
 
     // A client that says who it is, and then reads nothing more, as one
-    // stopped mid-read does.
+    // that is paused does.
     let mut stalled = UnixStream::connect(server.socket()).unwrap();
     stalled
         .write_all(&encode(
@@ -114,11 +116,15 @@ fn a_client_that_stops_reading_stalls_no_other_and_is_dropped() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let stalled_at = Instant::now();
-
-    // While it holds what the server sent it unread, the others are
-    // answered and kept up to date.
     std::thread::sleep(Duration::from_secs(3));
-    for _ in 0..3 {
+    let settled = resident_kb(&server);
+
+    // While it holds what the server sent it unread, for longer than a
+    // client waits on a server, the others are answered and kept up to
+    // date, the server keeps it, and what waits for it, each title once,
+    // leaves the server's memory where it was.
+    const BOUND_KB: u64 = 64 * 1024;
+    while stalled_at.elapsed() < STALL_LIMIT + Duration::from_secs(5) {
         let started = Instant::now();
         assert_eq!(server.panes().len(), 1);
         assert!(
@@ -127,36 +133,84 @@ fn a_client_that_stops_reading_stalls_no_other_and_is_dropped() {
             started.elapsed()
         );
         relay.expect("screen");
-    }
-
-    // The server drops it once it has taken nothing for the server's limit,
-    // and closes its connection.
-    let deadline = stalled_at + STALL_LIMIT + WAIT;
-    while !own_clients(&server).is_empty() {
+        let now = resident_kb(&server);
         assert!(
-            Instant::now() < deadline,
-            "the server still lists a client that has read nothing for {:?}",
+            now.saturating_sub(settled) < BOUND_KB,
+            "the server grew from {} kB to {} kB in {:?} while a client read nothing",
+            settled,
+            now,
             stalled_at.elapsed()
         );
-        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            own_clients(&server).len(),
+            1,
+            "the server let go of a client that read nothing for {:?}",
+            stalled_at.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(500));
     }
-    assert!(
-        stalled_at.elapsed() >= STALL_LIMIT - Duration::from_secs(5),
-        "the server dropped a client after only {:?}",
-        stalled_at.elapsed()
-    );
-    stalled.set_read_timeout(Some(WAIT)).unwrap();
-    let mut rest = vec![];
-    match std::io::Read::read_to_end(&mut stalled, &mut rest) {
-        Ok(_) => {}
-        Err(err) => assert_eq!(
-            err.kind(),
-            std::io::ErrorKind::ConnectionReset,
-            "the dropped client's connection was not closed: {}",
-            err
-        ),
+
+    // Once it closes its end, the server lets it go at once.
+    drop(stalled);
+    let closed_at = Instant::now();
+    while !own_clients(&server).is_empty() {
+        assert!(
+            closed_at.elapsed() < Duration::from_secs(5),
+            "the server still lists a client {:?} after it closed its connection",
+            closed_at.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
     relay.expect("screen");
+}
+
+/// A client that connects again says who it is from its new connection
+/// while its old one may still be ending: the old one ending leaves the new
+/// one listed.
+#[test]
+fn a_client_listed_from_a_new_connection_stays_listed_when_its_old_one_ends() {
+    let server = Server::start();
+    let client_id = ClientId::new();
+    let say_who = |stream: &mut UnixStream| {
+        stream
+            .write_all(&encode(
+                Pdu::SetClientId(SetClientId {
+                    client_id: client_id.clone(),
+                    kind: ClientKind::Client(ClientRole::Command),
+                }),
+                1,
+            ))
+            .unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let DecodedPdu { serial, pdu } =
+            Pdu::decode(&mut BufReader::new(stream.try_clone().unwrap()))
+                .expect("the server answers SetClientId");
+        assert_eq!((serial, pdu.pdu_name()), (1, "UnitResponse"));
+    };
+    let mut old = UnixStream::connect(server.socket()).unwrap();
+    say_who(&mut old);
+    let mut new = UnixStream::connect(server.socket()).unwrap();
+    say_who(&mut new);
+    assert_eq!(own_clients(&server).len(), 1);
+
+    drop(old);
+    // Once the server has seen the old connection end, it still lists the
+    // client, from its new one.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        own_clients(&server).len(),
+        1,
+        "the old connection ending took the client's new one off the list"
+    );
+    drop(new);
+    let closed_at = Instant::now();
+    while !own_clients(&server).is_empty() {
+        assert!(
+            closed_at.elapsed() < Duration::from_secs(5),
+            "the server still lists a client whose connections both ended"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The server's resident memory, in kB, as `ps` reports it.

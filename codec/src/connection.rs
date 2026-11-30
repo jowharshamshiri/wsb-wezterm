@@ -7,8 +7,12 @@
 //! have more to send than the socket holds: so a `Connection` writes what is
 //! queued while it reads, and reads while it writes.
 //!
-//! A peer that takes nothing of what is waiting for it for the connection's
-//! stall limit is taken to be gone: the connection fails with [`Stalled`].
+//! A connection given a stall limit takes a peer that takes nothing of what
+//! is waiting for it for that long to be gone, and fails with [`Stalled`]:
+//! that is how a client notices a server across a network that vanished
+//! without closing the connection. A connection given none waits on its peer
+//! for as long as the peer is there: a server keeps a client that is paused,
+//! and ends its connection only when the client closes it.
 
 use crate::{frame_len, DecodedPdu, Pdu};
 use anyhow::Context as _;
@@ -19,8 +23,9 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-/// How long an end of a connection waits on a peer that takes nothing it
-/// sends before it gives the peer up.
+/// How long a client waits on a server across a network that takes nothing
+/// it sends, or answers nothing while replies are owed, before it gives the
+/// server up.
 pub const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// How much a connection reads at a time.
@@ -58,13 +63,18 @@ pub struct Connection<S> {
     unflushed: bool,
     /// Bytes read and not yet decoded.
     incoming: Vec<u8>,
-    stall_limit: Duration,
-    /// Armed while bytes wait for the peer; moved on whenever it takes some.
+    /// How long the peer may take nothing before it is given up; never, if
+    /// None.
+    stall_limit: Option<Duration>,
+    /// Armed while bytes wait for the peer and there is a stall limit; moved
+    /// on whenever the peer takes some.
     stall: Option<Timer>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
-    pub fn new(stream: S, stall_limit: Duration) -> Self {
+    /// A connection over `stream` that gives up a peer taking nothing for
+    /// `stall_limit`, or never if it is None.
+    pub fn new(stream: S, stall_limit: Option<Duration>) -> Self {
         Self {
             stream,
             outgoing: vec![],
@@ -93,7 +103,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     ///
     /// Fails when the peer closes the connection (an `UnexpectedEof`
     /// `std::io::Error`), when reading or writing fails, and with
-    /// [`Stalled`] when the peer takes nothing for the stall limit.
+    /// [`Stalled`] when the peer takes nothing for the stall limit, if the
+    /// connection has one, however often `other` completes meanwhile.
     pub async fn next<F: Future>(&mut self, other: F) -> anyhow::Result<Event<F::Output>> {
         smol::pin!(other);
         let had_pending = self.pending() > 0;
@@ -106,10 +117,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         other: Pin<&mut F>,
         had_pending: bool,
     ) -> Poll<anyhow::Result<Event<F::Output>>> {
+        self.poll_write(cx)?;
+        // Looked at before anything else is handed over, so that a caller
+        // woken without pause still learns the peer took nothing.
+        if let (Some(stall), Some(limit)) = (self.stall.as_mut(), self.stall_limit) {
+            if Pin::new(stall).poll(cx).is_ready() {
+                return Poll::Ready(Err(Stalled {
+                    pending: self.pending(),
+                    limit,
+                }
+                .into()));
+            }
+        }
         if let Some(pdu) = self.decode()? {
             return Poll::Ready(Ok(Event::Pdu(Box::new(pdu))));
         }
-        self.poll_write(cx)?;
         if let Some(pdu) = self.poll_read(cx)? {
             return Poll::Ready(Ok(Event::Pdu(Box::new(pdu))));
         }
@@ -118,15 +140,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
         if let Poll::Ready(output) = other.poll(cx) {
             return Poll::Ready(Ok(Event::Other(output)));
-        }
-        if let Some(stall) = self.stall.as_mut() {
-            if Pin::new(stall).poll(cx).is_ready() {
-                return Poll::Ready(Err(Stalled {
-                    pending: self.pending(),
-                    limit: self.stall_limit,
-                }
-                .into()));
-            }
         }
         Poll::Pending
     }
@@ -164,15 +177,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 Poll::Pending => {}
             }
         }
-        if self.pending() == 0 && !self.unflushed {
-            self.stall = None;
-        } else if took || self.stall.is_none() {
-            match self.stall.as_mut() {
+        match self.stall_limit {
+            Some(_) if self.pending() == 0 && !self.unflushed => self.stall = None,
+            Some(limit) if took || self.stall.is_none() => match self.stall.as_mut() {
                 Some(stall) => {
-                    stall.set_after(self.stall_limit);
+                    stall.set_after(limit);
                 }
-                None => self.stall = Some(Timer::after(self.stall_limit)),
-            }
+                None => self.stall = Some(Timer::after(limit)),
+            },
+            Some(_) | None => {}
         }
         Ok(())
     }
@@ -224,8 +237,8 @@ mod test {
     fn pair() -> (Connection<Async<UnixStream>>, Connection<Async<UnixStream>>) {
         let (a, b) = UnixStream::pair().unwrap();
         (
-            Connection::new(Async::new(a).unwrap(), STALL_LIMIT),
-            Connection::new(Async::new(b).unwrap(), STALL_LIMIT),
+            Connection::new(Async::new(a).unwrap(), Some(STALL_LIMIT)),
+            Connection::new(Async::new(b).unwrap(), Some(STALL_LIMIT)),
         )
     }
 
@@ -284,7 +297,7 @@ mod test {
     #[test]
     fn pdus_split_and_joined_arbitrarily_on_the_wire_are_decoded_in_order() {
         let (a, b) = UnixStream::pair().unwrap();
-        let mut conn = Connection::new(Async::new(b).unwrap(), STALL_LIMIT);
+        let mut conn = Connection::new(Async::new(b).unwrap(), Some(STALL_LIMIT));
         let mut wire = vec![];
         for serial in 1..=50u64 {
             Pdu::Ping(Ping {}).encode(&mut wire, serial).unwrap();
@@ -319,7 +332,7 @@ mod test {
     #[test]
     fn a_peer_that_closes_ends_the_connection_as_end_of_file() {
         let (a, b) = UnixStream::pair().unwrap();
-        let mut conn = Connection::new(Async::new(b).unwrap(), STALL_LIMIT);
+        let mut conn = Connection::new(Async::new(b).unwrap(), Some(STALL_LIMIT));
         drop(a);
         let err = smol::block_on(conn.next(std::future::pending::<()>())).unwrap_err();
         assert_eq!(
@@ -334,7 +347,7 @@ mod test {
     fn a_peer_that_takes_nothing_for_the_stall_limit_is_given_up() {
         let (_a, b) = UnixStream::pair().unwrap();
         let limit = Duration::from_millis(300);
-        let mut conn = Connection::new(Async::new(b).unwrap(), limit);
+        let mut conn = Connection::new(Async::new(b).unwrap(), Some(limit));
         for serial in 1..=16 {
             conn.send(&big(serial), serial).unwrap();
         }
@@ -345,17 +358,83 @@ mod test {
         assert!(started.elapsed() >= limit);
     }
 
+    /// The stall limit holds however often the other future given to `next`
+    /// completes: a caller woken without pause, as a server is by a pane
+    /// printing without pause, still learns that the peer took nothing.
+    #[test]
+    fn a_peer_that_takes_nothing_is_given_up_while_other_work_keeps_coming() {
+        let (_a, b) = UnixStream::pair().unwrap();
+        let limit = Duration::from_millis(300);
+        let mut conn = Connection::new(Async::new(b).unwrap(), Some(limit));
+        for serial in 1..=16 {
+            conn.send(&big(serial), serial).unwrap();
+        }
+        let started = std::time::Instant::now();
+        let err = smol::block_on(async {
+            loop {
+                match conn.next(std::future::ready(())).await {
+                    Ok(Event::Other(())) | Ok(Event::Drained) => {}
+                    Ok(Event::Pdu(pdu)) => panic!("the peer sent nothing, yet {:?}", pdu),
+                    Err(err) => break err,
+                }
+                assert!(
+                    started.elapsed() < limit * 20,
+                    "a peer that took nothing for {:?} is not given up",
+                    started.elapsed()
+                );
+            }
+        });
+        let stalled = err.downcast_ref::<Stalled>().expect("a Stalled error");
+        assert!(stalled.pending > 0);
+        assert!(started.elapsed() >= limit);
+    }
+
+    /// With no stall limit, a peer that takes nothing for far longer than
+    /// any limit is waited on, and what was queued reaches it once it reads.
+    #[test]
+    fn a_peer_that_takes_nothing_is_waited_on_without_a_stall_limit() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut conn = Connection::new(Async::new(b).unwrap(), None);
+        for serial in 1..=16 {
+            conn.send(&big(serial), serial).unwrap();
+        }
+        let queued = conn.pending();
+        let waited = smol::block_on(smol::future::or(
+            async { Some(conn.next(std::future::pending::<()>()).await) },
+            async {
+                Timer::after(Duration::from_secs(2)).await;
+                None
+            },
+        ));
+        assert!(waited.is_none(), "the connection ended: {:?}", waited);
+        assert!(conn.pending() > 0);
+        // The reader hands its end back, open, once it has read it all.
+        let reader = std::thread::spawn(move || {
+            let mut a = a;
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut total = 0;
+            while total < queued {
+                total += std::io::Read::read(&mut a, &mut buf).unwrap();
+            }
+            a
+        });
+        let event = smol::block_on(conn.next(std::future::pending::<()>())).unwrap();
+        assert!(matches!(event, Event::Drained));
+        drop(reader.join().unwrap());
+    }
+
     #[test]
     fn a_peer_that_keeps_taking_is_never_given_up() {
         let (a, b) = UnixStream::pair().unwrap();
         let limit = Duration::from_millis(300);
-        let mut conn = Connection::new(Async::new(b).unwrap(), limit);
+        let mut conn = Connection::new(Async::new(b).unwrap(), Some(limit));
         for serial in 1..=4 {
             conn.send(&big(serial), serial).unwrap();
         }
         let queued = conn.pending();
         // The peer reads slowly: a little at a time, never pausing as long
         // as the limit, for several times the limit in all.
+        // The reader hands its end back, open, once it has read it all.
         let reader = std::thread::spawn(move || {
             let mut a = a;
             let mut buf = vec![0u8; 64 * 1024];
@@ -364,9 +443,10 @@ mod test {
                 std::thread::sleep(Duration::from_millis(100));
                 total += std::io::Read::read(&mut a, &mut buf).unwrap();
             }
+            a
         });
         let event = smol::block_on(conn.next(std::future::pending::<()>())).unwrap();
         assert!(matches!(event, Event::Drained));
-        reader.join().unwrap();
+        drop(reader.join().unwrap());
     }
 }

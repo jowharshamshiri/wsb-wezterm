@@ -37,6 +37,9 @@ pub struct TabSizes {
 struct TabSizesState {
     /// The size most recently asked for, until it is sent.
     wanted: Option<TerminalSize>,
+    /// The size most recently asked for, kept after it is sent: what the
+    /// client asks again on a connection made again.
+    last: Option<TerminalSize>,
     in_flight: bool,
     /// Who waits for the requests in flight to end: told how the last one
     /// ended, once none is left to send.
@@ -48,6 +51,7 @@ impl Default for TabSizes {
         Self {
             state: Mutex::new(TabSizesState {
                 wanted: None,
+                last: None,
                 in_flight: false,
                 waiters: vec![],
             }),
@@ -69,6 +73,7 @@ impl TabSizes {
         {
             let mut state = self.state.lock();
             state.wanted = Some(size);
+            state.last = Some(size);
             state.waiters.push(tx);
             if !state.in_flight {
                 state.in_flight = true;
@@ -83,6 +88,12 @@ impl TabSizes {
                 ))
             })
         }
+    }
+
+    /// The size this client most recently asked the server to give the tab,
+    /// if it ever asked.
+    pub fn last_asked(&self) -> Option<TerminalSize> {
+        self.state.lock().last
     }
 
     async fn send(self: Arc<Self>, client: Arc<ClientInner>, remote_tab_id: TabId) {

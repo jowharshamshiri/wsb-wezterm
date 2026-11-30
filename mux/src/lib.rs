@@ -745,8 +745,18 @@ impl Mux {
         self.identity.read().clone()
     }
 
-    pub fn unregister_client(&self, client_id: &ClientId) {
-        self.clients.write().remove(client_id);
+    /// Forget the client registered as `client_id` (`register_client`), if
+    /// that registration is still this one: a client that connected again
+    /// from a new session registered the same id anew, and the old session
+    /// ending leaves the new registration.
+    pub fn unregister_client(&self, client_id: &Arc<ClientId>) {
+        let mut clients = self.clients.write();
+        if clients
+            .get(client_id.as_ref())
+            .is_some_and(|info| Arc::ptr_eq(&info.client_id, client_id))
+        {
+            clients.remove(client_id.as_ref());
+        }
     }
 
     pub fn subscribe<F>(&self, subscriber: F)

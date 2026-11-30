@@ -3,7 +3,7 @@ use crate::mirror::{MirroredTab, TabNotSized, TabSizes};
 use crate::pane::ClientPane;
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
-use codec::{ListPanesResponse, SpawnV2, SplitPane};
+use codec::{ListPanesResponse, SetFocusedPane, SpawnV2, SplitPane};
 use config::keyassignment::SpawnTabDomain;
 use config::{SshDomain, TlsDomainClient, UnixDomain};
 use mux::client::ClientRole;
@@ -578,17 +578,45 @@ impl ClientDomain {
         }
     }
 
-    /// The reader in the mux may have decided to give up on one or
-    /// more tabs at the time that a disconnect was detected, and
-    /// it's also possible that another client connected and adjusted
-    /// the set of tabs since we were connected, so we need to re-sync.
-    pub async fn reattach(domain_id: DomainId, ui: ConnectionUI) -> anyhow::Result<()> {
+    /// Attach again to the server once the connection to it was made
+    /// again: introduce this client to it as at the first attach (its id,
+    /// role and the workspace it shows), mirror the server's windows, tabs
+    /// and panes into those this client has, each keeping its own and still
+    /// showing the same pane of the server (another client may have changed
+    /// them meanwhile, and the reader may have given up some), tell it the
+    /// pane focused here, and ask it again to give each tab the size this
+    /// client last asked for it.
+    pub async fn reattach(domain_id: DomainId) -> anyhow::Result<()> {
         let inner = Self::get_client_inner_for_domain(domain_id)?;
 
+        inner
+            .client
+            .verify_version_compat(&ConnectionUI::new_headless(), inner.role)
+            .await?;
         let panes = inner.client.list_panes().await?;
-        Self::process_pane_list(inner, panes, None)?;
+        Self::process_pane_list(Arc::clone(&inner), panes, None)?;
 
-        ui.close();
+        let focused = *inner.focused_remote_pane_id.lock().unwrap();
+        if let Some(pane_id) = focused {
+            inner
+                .client
+                .set_focused_pane_id(SetFocusedPane { pane_id })
+                .await?;
+        }
+        let sizes: Vec<(TabId, Arc<TabSizes>)> = inner
+            .tab_sizes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tab, _)| inner.remote_to_local_tab_id(**tab).is_some())
+            .map(|(tab, sizes)| (*tab, Arc::clone(sizes)))
+            .collect();
+        for (remote_tab_id, sizes) in sizes {
+            if let Some(size) = sizes.last_asked() {
+                promise::spawn::spawn(sizes.ask(&inner, remote_tab_id, size)).detach();
+            }
+        }
+        log::info!("attached to the terminal server again");
         Ok(())
     }
 

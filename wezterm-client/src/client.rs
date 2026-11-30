@@ -28,6 +28,7 @@ use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawSocket, AsSocket, BorrowedSocket, RawSocket};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -56,6 +57,10 @@ pub struct Client {
     client_domain_config: ClientDomainConfig,
     pub is_reconnectable: bool,
     pub is_local: bool,
+    /// The server process this client checked its version with
+    /// (`GetCodecVersionResponse::server_instance`): a connection made again
+    /// must reach the same one.
+    server_instance: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -382,18 +387,37 @@ enum NotReconnectableError {
     ClientWasDestroyed,
 }
 
+/// The server a connection made again reached is not the one the client
+/// had, or ended the connection before saying which it is: the server the
+/// client had has gone.
+#[derive(Error, Debug)]
+#[error("{0}")]
+struct ServerGone(String);
+
+/// Serve one connection, until it ends. On a connection made again,
+/// `expect` names the server process the client had: the server is first
+/// asked which it is, and until it answers nothing else is sent to it and
+/// what it sends unasked waits; once it answers as that one, the client's
+/// domain attaches to it again.
 fn client_thread(
     reconnectable: &mut Reconnectable,
     local_domain_id: Option<DomainId>,
     rx: &mut Receiver<ReaderMessage>,
+    expect: Option<String>,
 ) -> anyhow::Result<()> {
-    block_on(client_thread_async(reconnectable, local_domain_id, rx))
+    block_on(client_thread_async(
+        reconnectable,
+        local_domain_id,
+        rx,
+        expect,
+    ))
 }
 
 async fn client_thread_async(
     reconnectable: &mut Reconnectable,
     local_domain_id: Option<DomainId>,
     rx: &mut Receiver<ReaderMessage>,
+    expect: Option<String>,
 ) -> anyhow::Result<()> {
     let mut next_serial = 1u64;
 
@@ -422,39 +446,68 @@ async fn client_thread_async(
     // The connection reads what the server sends while it writes requests:
     // a client that stopped reading while it wrote would deadlock with the
     // server once both had more to send than the socket holds.
-    let mut connection = Connection::new(reconnectable.take_stream().unwrap(), STALL_LIMIT);
+    let stall_limit = reconnectable.stall_limit(local_domain_id);
+    let mut connection = Connection::new(reconnectable.take_stream().unwrap(), stall_limit);
     // Since when the client has waited on a reply and heard nothing at all
     // from the server; a server silent for the stall limit while it owes a
     // reply has stopped answering.
     let mut silent_since: Option<Instant> = None;
 
+    // On a connection made again: the serial the server is asked which it
+    // is with, the server expected, and what it sent unasked meanwhile.
+    let mut probe: Option<(u64, String, Vec<DecodedPdu>)> = match expect {
+        Some(instance) => {
+            let serial = next_serial;
+            next_serial += 1;
+            connection
+                .send(&Pdu::GetCodecVersion(GetCodecVersion {}), serial)
+                .context("encoding a PDU to send to the server")?;
+            Some((serial, instance, vec![]))
+        }
+        None => None,
+    };
+
     loop {
+        // Ends with the stall limit once the server has been silent for it.
         let silence = async {
-            match silent_since {
-                Some(since) => {
-                    smol::Timer::at(since + STALL_LIMIT).await;
+            match (silent_since, stall_limit) {
+                (Some(since), Some(limit)) => {
+                    smol::Timer::at(since + limit).await;
+                    limit
                 }
-                None => std::future::pending::<()>().await,
+                _ => std::future::pending().await,
             }
         };
-        let wake = smol::future::or(async { Some(rx.recv().await) }, async {
-            silence.await;
-            None
-        });
+        let probing = probe.is_some();
+        let requests = async {
+            if probing {
+                std::future::pending().await
+            } else {
+                Ok(rx.recv().await)
+            }
+        };
+        let wake = smol::future::or(requests, async { Err(silence.await) });
         let event = match connection.next(wake).await {
-            Ok(Event::Other(None)) => {
+            Ok(Event::Other(Err(limit))) => {
                 let reason = format!(
                     "the server answered nothing for {:?} while {} request(s) waited",
-                    STALL_LIMIT,
+                    limit,
                     promises.map.len()
                 );
                 log::error!("{}", reason);
                 promises.fail_all(&reason);
                 return Err(ServerSilent(reason).into());
             }
-            Ok(Event::Other(Some(message))) => Event::Other(message),
+            Ok(Event::Other(Ok(message))) => Event::Other(message),
             Ok(Event::Pdu(decoded)) => Event::Pdu(decoded),
             Ok(Event::Drained) => Event::Drained,
+            Err(err) if probing => {
+                return Err(ServerGone(format!(
+                    "the connection made again ended before the server said which it is: {:#}",
+                    err
+                ))
+                .into());
+            }
             Err(err) => {
                 let reason = if err.root_cause().is::<Stalled>() {
                     format!("the server stopped taking requests: {:#}", err)
@@ -487,6 +540,62 @@ async fn client_thread_async(
                     decoded.serial,
                     decoded.pdu.pdu_name()
                 );
+                if let Some((serial, instance, held)) = probe.as_mut() {
+                    if decoded.serial == 0 {
+                        held.push(decoded);
+                        continue;
+                    }
+                    if decoded.serial != *serial {
+                        return Err(CorruptResponse(format!(
+                            "the server answered request {} while the client waited on {}",
+                            decoded.serial, serial
+                        ))
+                        .into());
+                    }
+                    match decoded.pdu {
+                        Pdu::GetCodecVersionResponse(info)
+                            if info.codec_vers == CODEC_VERSION
+                                && info.server_instance == *instance => {}
+                        Pdu::GetCodecVersionResponse(info) if info.codec_vers != CODEC_VERSION => {
+                            return Err(ServerGone(format!(
+                                "the server now listening is {} (codec version {}), \
+                                 not the one the windows showed",
+                                info.version_string, info.codec_vers
+                            ))
+                            .into());
+                        }
+                        Pdu::GetCodecVersionResponse(_) => {
+                            return Err(ServerGone(
+                                "the server now listening is another process than the one \
+                                 the windows showed"
+                                    .to_string(),
+                            )
+                            .into());
+                        }
+                        pdu => {
+                            return Err(ServerGone(format!(
+                                "the server now listening answered {} when asked which it is",
+                                pdu.pdu_name()
+                            ))
+                            .into());
+                        }
+                    }
+                    let (_, _, held) = probe.take().expect("probing");
+                    log::info!("connected to the terminal server again");
+                    for decoded in held {
+                        process_unilateral(local_domain_id, decoded)
+                            .context("processing unilateral PDU from server")?;
+                    }
+                    if let Some(domain_id) = local_domain_id {
+                        promise::spawn::spawn_into_main_thread(async move {
+                            if let Err(err) = ClientDomain::reattach(domain_id).await {
+                                log::error!("attaching to the terminal server again: {:#}", err);
+                            }
+                        })
+                        .detach();
+                    }
+                    continue;
+                }
                 if decoded.serial >= next_serial {
                     let reason = format!(
                         "the server answered request {}, which was never sent (the last \
@@ -529,6 +638,45 @@ async fn client_thread_async(
 #[derive(Error, Debug)]
 #[error("{0}")]
 struct ServerSilent(String);
+
+/// Connect again to a unix domain's server, without starting one: Ok once
+/// connected, Err once the server is not there to connect to, its socket
+/// gone or refusing connections. Any other failure is tried again, waiting
+/// longer each time, up to 10 seconds.
+fn reconnect_unix(reconnectable: &mut Reconnectable) -> anyhow::Result<()> {
+    const BASE_INTERVAL: Duration = Duration::from_secs(1);
+    const MAX_INTERVAL: Duration = Duration::from_secs(10);
+    let mut backoff = BASE_INTERVAL;
+    let mut ui = ConnectionUI::new_headless();
+    loop {
+        let initial = false;
+        let no_auto_start = true;
+        match reconnectable.connect(initial, &mut ui, no_auto_start) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let gone = err
+                    .chain()
+                    .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+                    .any(|err| {
+                        matches!(
+                            err.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        )
+                    });
+                if gone {
+                    return Err(err);
+                }
+                log::warn!(
+                    "connecting to the terminal server again failed: {:#}; trying again in {:?}",
+                    err,
+                    backoff
+                );
+                std::thread::sleep(backoff);
+                backoff = (backoff + backoff).min(MAX_INTERVAL);
+            }
+        }
+    }
+}
 
 pub fn unix_connect_with_retry(
     target: &UnixTarget,
@@ -720,10 +868,10 @@ impl Reconnectable {
 
     fn reconnectable(&mut self) -> bool {
         match &self.config {
-            // It doesn't make sense to reconnect to a unix socket; we only
-            // get disconnected it it dies, so respawning it would not preserve
-            // the set of tabs and we'd have confusing and inconsistent state
-            ClientDomainConfig::Unix(_) => false,
+            // A connection that ends while the server runs is made again, to
+            // the same server: never by starting another, which would not
+            // have the same tabs.
+            ClientDomainConfig::Unix(_) => true,
             ClientDomainConfig::Tls(_) => true,
             // It *does* make sense to reconnect with an ssh session, but we
             // need to grow some smarts about whether the disconnect was because
@@ -731,6 +879,28 @@ impl Reconnectable {
             // level disconnect, because we will otherwise throw up authentication
             // dialogs that would be annoying
             ClientDomainConfig::Ssh(_) => false,
+        }
+    }
+
+    /// How long the client waits on a server that takes nothing it sends,
+    /// or answers nothing while replies are owed, before it gives the server
+    /// up: never, for a domain (`local_domain_id`) whose server is on this
+    /// machine's own socket, which closes the connection the moment the
+    /// server ends, so that a server that is silent is only paused or busy.
+    /// A command, which cannot connect again, and a server across a network
+    /// or a proxy, which can vanish without closing the connection, are
+    /// given up after `STALL_LIMIT`.
+    fn stall_limit(&self, local_domain_id: Option<DomainId>) -> Option<Duration> {
+        match &self.config {
+            ClientDomainConfig::Unix(unix_dom)
+                if local_domain_id.is_some()
+                    && matches!(unix_dom.target(), UnixTarget::Socket(_)) =>
+            {
+                None
+            }
+            ClientDomainConfig::Unix(_)
+            | ClientDomainConfig::Tls(_)
+            | ClientDomainConfig::Ssh(_) => Some(STALL_LIMIT),
         }
     }
 
@@ -836,7 +1006,7 @@ impl Reconnectable {
             Ok(stream) => stream,
             Err(e) => {
                 if no_auto_start || unix_dom.no_serve_automatically || !initial {
-                    bail!("failed to connect to {:?}: {}", target, e);
+                    return Err(e.context(format!("failed to connect to {:?}", target)));
                 }
                 log::warn!(
                     "While connecting to {:?}: {}.  Will try spawning the server.",
@@ -1135,28 +1305,78 @@ impl Client {
         let is_local = reconnectable.is_local();
         let (sender, mut receiver) = unbounded();
         let client_id = ClientId::new();
+        let server_instance = Arc::new(Mutex::new(None));
 
-        thread::spawn(move || {
-            const BASE_INTERVAL: Duration = Duration::from_secs(1);
-            const MAX_INTERVAL: Duration = Duration::from_secs(10);
+        thread::spawn({
+            let server_instance = Arc::clone(&server_instance);
+            move || {
+                const BASE_INTERVAL: Duration = Duration::from_secs(1);
+                const MAX_INTERVAL: Duration = Duration::from_secs(10);
 
-            let mut backoff = BASE_INTERVAL;
-            loop {
-                if let Err(e) = client_thread(&mut reconnectable, local_domain_id, &mut receiver) {
-                    if !reconnectable.reconnectable() || local_domain_id.is_none() {
-                        if matches!(
-                            e.root_cause().downcast_ref::<NotReconnectableError>(),
-                            Some(NotReconnectableError::ClientWasDestroyed)
-                        ) {
-                            log::debug!("client thread ended: {:#}", e);
-                        } else {
-                            // The domain detaches next, closing its windows.
-                            log::error!("lost the terminal server, so its windows close: {:#}", e);
+                let mut backoff = BASE_INTERVAL;
+                let mut expect = None;
+                loop {
+                    let e = match client_thread(
+                        &mut reconnectable,
+                        local_domain_id,
+                        &mut receiver,
+                        expect.take(),
+                    ) {
+                        Ok(()) => {
+                            log::error!("client_thread returned without any error condition");
+                            break;
                         }
+                        Err(e) => e,
+                    };
+                    if matches!(
+                        e.root_cause().downcast_ref::<NotReconnectableError>(),
+                        Some(NotReconnectableError::ClientWasDestroyed)
+                    ) {
+                        log::debug!("client thread ended: {:#}", e);
+                        break;
+                    }
+                    let Some(local_domain_id) = local_domain_id else {
+                        break;
+                    };
+                    if !reconnectable.reconnectable() || e.root_cause().is::<ServerGone>() {
+                        // The domain detaches next, closing its windows.
+                        log::error!("lost the terminal server, so its windows close: {:#}", e);
                         break;
                     }
 
-                    let local_domain_id = local_domain_id.expect("checked above");
+                    if let ClientDomainConfig::Unix(_) = &reconnectable.config {
+                        // A unix domain's server is on this machine: one
+                        // that can be connected to is running, and a
+                        // connection that ended while it runs is made
+                        // again, keeping the windows on its panes. One that
+                        // cannot be connected to has gone.
+                        let Some(instance) = server_instance.lock().unwrap().clone() else {
+                            log::error!(
+                                "lost the terminal server, so its windows close: {:#}; \
+                                 it ended the connection before it said which it is",
+                                e
+                            );
+                            break;
+                        };
+                        log::warn!(
+                            "the connection to the terminal server ended ({:#}); connecting again",
+                            e
+                        );
+                        match reconnect_unix(&mut reconnectable) {
+                            Ok(()) => {
+                                expect = Some(instance);
+                                continue;
+                            }
+                            Err(err) => {
+                                log::error!(
+                                    "lost the terminal server, so its windows close: {:#}; {:#}",
+                                    e,
+                                    err
+                                );
+                                break;
+                            }
+                        }
+                    }
 
                     if let Some(ioerr) = e.root_cause().downcast_ref::<std::io::Error>() {
                         if let std::io::ErrorKind::UnexpectedEof = ioerr.kind() {
@@ -1187,7 +1407,9 @@ impl Client {
                                 backoff = BASE_INTERVAL;
                                 log::error!("Reconnected!");
                                 promise::spawn::spawn_into_main_thread(async move {
-                                    ClientDomain::reattach(local_domain_id, ui).await.ok();
+                                    let reattached = ClientDomain::reattach(local_domain_id).await;
+                                    ui.close();
+                                    reattached
                                 })
                                 .detach();
                                 break;
@@ -1201,32 +1423,28 @@ impl Client {
                             }
                         }
                     }
-                } else {
-                    log::error!("client_thread returned without any error condition");
-                    break;
                 }
-            }
 
-            async fn detach(local_domain_id: DomainId) -> anyhow::Result<()> {
-                if let Some(mux) = Mux::try_get() {
-                    let client_domain = mux
-                        .get_domain(local_domain_id)
-                        .ok_or_else(|| anyhow!("no such domain {}", local_domain_id))?;
-                    let client_domain =
-                        client_domain
+                async fn detach(local_domain_id: DomainId) -> anyhow::Result<()> {
+                    if let Some(mux) = Mux::try_get() {
+                        let client_domain = mux
+                            .get_domain(local_domain_id)
+                            .ok_or_else(|| anyhow!("no such domain {}", local_domain_id))?;
+                        let client_domain = client_domain
                             .downcast_ref::<ClientDomain>()
                             .ok_or_else(|| {
                                 anyhow!("domain {} is not a ClientDomain instance", local_domain_id)
                             })?;
-                    client_domain.perform_detach();
+                        client_domain.perform_detach();
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            if let Some(domain_id) = local_domain_id {
-                promise::spawn::spawn_into_main_thread(async move {
-                    detach(domain_id).await.ok();
-                })
-                .detach();
+                if let Some(domain_id) = local_domain_id {
+                    promise::spawn::spawn_into_main_thread(async move {
+                        detach(domain_id).await.ok();
+                    })
+                    .detach();
+                }
             }
         });
 
@@ -1237,6 +1455,7 @@ impl Client {
             is_local,
             client_id,
             client_domain_config,
+            server_instance,
         }
     }
 
@@ -1265,6 +1484,10 @@ impl Client {
                     info.version_string,
                     info.codec_vers
                 );
+                self.server_instance
+                    .lock()
+                    .unwrap()
+                    .replace(info.server_instance.clone());
                 self.set_client_id(SetClientId {
                     client_id: self.client_id.clone(),
                     kind: ClientKind::Client(role),
