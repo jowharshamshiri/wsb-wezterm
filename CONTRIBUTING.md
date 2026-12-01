@@ -203,6 +203,11 @@ rustc would pick for the target itself, and stops, naming the path, when the too
 `lib/rustlib/<triple>/bin/gcc-ld/ld.lld`. std reaches `pidfd_spawnp` and `pidfd_getpid` (glibc
 2.39) weakly, and runs without them; rust-lld makes a glibc version needed only that way a weak
 need, which an older glibc starts the programs past, where GNU ld would make it a hard one.
+wsb-wezterm-dist's tests check this on any Linux machine, whatever its glibc: they build a
+library with two symbol versions, an older copy holding only the first, and a program that
+references the second weakly, linked as a release is, and check that it needs the second version
+weakly and starts on the older copy. They need `cc` and `readelf` on `PATH`, and fail naming the
+one they do not find.
 
 A build given no release line, `cargo build` included, is a build from source:
 `wsb-wezterm upgrade` says it has no release line to follow.
