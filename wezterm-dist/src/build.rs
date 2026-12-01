@@ -383,11 +383,29 @@ mod tests {
         .contains("without the release line"));
     }
 
+    /// The program `name` on `PATH`, which a test needs for `why`. Its absence fails the test,
+    /// naming the program: a test that needs one never passes or skips without it.
+    #[cfg(target_os = "linux")]
+    fn needed(name: &str, why: &str) -> PathBuf {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "this test needs `{}` on PATH, {}, and PATH ({}) holds none",
+                    name,
+                    why,
+                    PathBuf::from(&path).display()
+                )
+            })
+    }
+
     /// The version needs of the ELF program at `path`, as `readelf` reads them: each version of a
     /// library the program needs, and whether that need is weak.
     #[cfg(target_os = "linux")]
-    fn version_needs(path: &Path) -> Vec<(String, String, bool)> {
-        let out = run(Command::new("readelf")
+    fn version_needs(readelf: &Path, path: &Path) -> Vec<(String, String, bool)> {
+        let out = run(Command::new(readelf)
             .args(["--version-info", "--wide"])
             .arg(path))
         .unwrap();
@@ -421,11 +439,20 @@ mod tests {
         needs
     }
 
-    /// A Linux release's programs need glibc's newer versions weakly where they reference them
-    /// weakly, linked as rustc links on an arm64 build machine.
+    /// A Linux release's programs need a library's newer symbol version weakly where it references
+    /// it weakly, and start on an older copy of the library without it, linked as rustc links on
+    /// an arm64 build machine.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_release_needs_weakly_referenced_glibc_versions_weakly() {
+    fn a_linux_release_needs_weakly_referenced_symbol_versions_weakly() {
+        let cc = needed(
+            "cc",
+            "to build a library with two symbol versions and an object that references them",
+        );
+        let readelf = needed(
+            "readelf",
+            "to read which symbol versions the probe needs, and how",
+        );
         let host = rustc_host().unwrap();
         let sysroot = PathBuf::from(
             String::from_utf8_lossy(
@@ -434,14 +461,57 @@ mod tests {
             .trim(),
         );
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("probe.rs");
-        // Starting a program takes std through pidfd_spawnp and pidfd_getpid, which it references
-        // weakly and which came in glibc 2.39, after the floor a release keeps to.
-        std::fs::write(
-            &source,
-            "fn main() { std::process::Command::new(\"true\").status().unwrap(); }\n",
-        )
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+
+        // std references glibc's pidfd_spawnp and pidfd_getpid (2.39) weakly, newer than the glibc
+        // a release starts on. A library of the test's own stands for glibc, so the test holds on
+        // any machine whatever its glibc: the newer copy defines probe_old at PROBE_1 and probe_new
+        // at PROBE_2, the older copy probe_old alone, as an older glibc lacks 2.39's symbols.
+        let library = |name: &str, source: &str, script: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let source = write(&format!("{}.c", name), source);
+            let script = write(&format!("{}.map", name), script);
+            run(Command::new(&cc)
+                .args(["-shared", "-fPIC", "-Wl,-soname,libprobe.so", "-o"])
+                .arg(folder.join("libprobe.so"))
+                .arg(&source)
+                .arg(format!("-Wl,--version-script={}", script.display())))
+            .unwrap();
+            folder
+        };
+        let newer = library(
+            "newer",
+            "int probe_old(void) { return 1; }\nint probe_new(void) { return 2; }\n",
+            "PROBE_1 { global: probe_old; local: *; };\nPROBE_2 { global: probe_new; } PROBE_1;\n",
+        );
+        let older = library(
+            "older",
+            "int probe_old(void) { return 1; }\n",
+            "PROBE_1 { global: probe_old; local: *; };\n",
+        );
+        // As std references glibc: one symbol outright, the newer one weakly, used only when there.
+        let caller = write(
+            "caller.c",
+            "extern int probe_old(void);\nextern int probe_new(void) __attribute__((weak));\n\
+             int probe_call(void) { return probe_old() * 10 + (probe_new ? probe_new() : 0); }\n",
+        );
+        let object = dir.path().join("caller.o");
+        run(Command::new(&cc)
+            .args(["-c", "-fPIC", "-o"])
+            .arg(&object)
+            .arg(&caller))
         .unwrap();
+
+        let source = write(
+            "probe.rs",
+            "extern \"C\" {\n    fn probe_call() -> i32;\n}\n\
+             fn main() {\n    println!(\"{}\", unsafe { probe_call() });\n}\n",
+        );
         let probe = dir.path().join("probe");
         let mut rustc = Command::new("rustc");
         rustc
@@ -453,22 +523,55 @@ mod tests {
         // and GNU ld. rustc for x86_64 Linux links with rust-lld by default.
         rustc.args(["-C", "linker-features=-lld"]);
         rustc.args(link_flags(&host, &sysroot).unwrap());
+        rustc
+            .arg(format!("-Clink-arg={}", object.display()))
+            .arg(format!("-Clink-arg=-L{}", newer.display()))
+            .arg("-Clink-arg=-lprobe");
         run(&mut rustc).unwrap();
 
-        let needs = version_needs(&probe);
-        let pidfd = needs
-            .iter()
-            .find(|(file, name, _)| file == "libc.so.6" && name == "GLIBC_2.39")
-            .unwrap_or_else(|| {
-                panic!(
-                    "the probe needs no GLIBC_2.39 of libc.so.6, so this machine's glibc is older than 2.39 and the test shows nothing on it: {:?}",
-                    needs
-                )
-            });
-        assert!(
-            pidfd.2,
-            "the probe needs libc.so.6's GLIBC_2.39 outright, which a glibc older than 2.39 refuses to start, though it references that version weakly alone: {:?}",
+        let needs = version_needs(&readelf, &probe);
+        let need = |version: &str| {
             needs
+                .iter()
+                .find(|(file, name, _)| file == "libprobe.so" && name == version)
+                .unwrap_or_else(|| {
+                    panic!("the probe needs no {} of libprobe.so: {:?}", version, needs)
+                })
+        };
+        assert!(
+            !need("PROBE_1").2,
+            "the probe needs PROBE_1, which it references outright, only weakly: {:?}",
+            needs
+        );
+        assert!(
+            need("PROBE_2").2,
+            "the probe needs PROBE_2 outright, which an older library refuses to start, though it references that version weakly alone: {:?}",
+            needs
+        );
+
+        let started = |library: &Path| {
+            let out = Command::new(&probe)
+                .env("LD_LIBRARY_PATH", library)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "the probe did not start with {}: {}\n{}",
+                library.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(
+            started(&newer),
+            "12\n",
+            "with the newer library, the probe calls the newer symbol"
+        );
+        assert_eq!(
+            started(&older),
+            "10\n",
+            "with the older library, the probe starts and finds the newer symbol absent"
         );
 
         let bare = dir.path().join("sysroot");
