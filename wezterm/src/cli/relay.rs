@@ -34,7 +34,7 @@ use mux::renderable::StableCursorPosition;
 use mux::tab::TabId;
 use mux::{Mux, MuxNotification};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryFrom;
 use std::future::Future;
 use std::io::{BufRead, Read, Write};
@@ -66,7 +66,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_INPUT_LINE: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Parser, Clone)]
-#[command(group(clap::ArgGroup::new("what").required(true).args(["pane_id", "tab_of_pane"])))]
+#[command(group(clap::ArgGroup::new("what").required(true).args(["pane_id", "tab_of_pane", "text_of_panes"])))]
 pub struct RelayCommand {
     /// The pane to relay, as `wsb-wezterm cli list` shows it.
     #[arg(long = "pane-id")]
@@ -89,6 +89,15 @@ pub struct RelayCommand {
     /// `resize` of the tab.
     #[arg(long = "layout-only", requires = "tab_of_pane")]
     layout_only: bool,
+
+    /// Relay the text of every pane of the multiplexer, with the escape
+    /// sequences that color and style it, as `get-text --escapes` gives it:
+    /// a `text` event for each pane first, then for each pane whose screen
+    /// changed, at most once every half second, and `gone` for a pane that
+    /// is gone. A pane that does not change costs nothing. Its input takes
+    /// no event.
+    #[arg(long = "text-of-panes", conflicts_with = "sized_by_input")]
+    text_of_panes: bool,
 }
 
 /// Run the relay until stdin ends or the pane does. It runs on its own
@@ -178,8 +187,17 @@ pub enum Out {
     Layout {
         tab: TabLayout,
     },
-    /// With `--tab-of-pane`: the pane left the tab.
+    /// With `--tab-of-pane`: the pane left the tab. With
+    /// `--text-of-panes`: the pane is gone.
     Gone,
+    /// With `--text-of-panes`: the pane's screen as text, with the escape
+    /// sequences that color and style it, and when the relay asked for it,
+    /// in milliseconds since the Unix epoch: the screen shows at least what
+    /// the pane had taken in by then.
+    Text {
+        text: String,
+        read_at_ms: u64,
+    },
     /// An input line was refused, an event did not reach the pane, or the
     /// relay failed. A resize of the tab that the multiplexer refused
     /// because a desktop window sizes the tab says the rule and each window
@@ -491,8 +509,11 @@ enum Event {
     Removed(PaneId),
     /// A tab's layout changed in the relay's mirror of the multiplexer.
     LayoutChanged,
-    /// The multiplexer's panes, as listed for a tab relay.
+    /// The multiplexer's panes, as listed for a tab relay or a text relay.
     Listed(anyhow::Result<ListPanesResponse>),
+    /// The text of panes, by their multiplexer ids, as read for a text
+    /// relay; a pane that could not be read says why.
+    Texts(Vec<(PaneId, anyhow::Result<(u64, String)>)>),
     Input(String),
     InputFailed(String),
     InputEnded,
@@ -661,6 +682,24 @@ async fn relay<W: Write>(
     let mut failures_reported = 0;
     let result: anyhow::Result<()> = async {
         let mut relay: Box<dyn Relaying<W>> = match (cmd.pane_id, cmd.tab_of_pane) {
+            (None, None) if cmd.text_of_panes => {
+                let client = ClientDomain::get_client_inner_for_domain(domain.domain_id())?
+                    .client
+                    .clone();
+                let panes = client.list_panes().await?;
+                let mut relay = TextRelay {
+                    client,
+                    tx,
+                    sent: BTreeMap::new(),
+                    changed: BTreeSet::new(),
+                    reading: false,
+                    listing: false,
+                    list_again: false,
+                };
+                relay.apply(panes, out)?;
+                relay.read();
+                Box::new(relay)
+            }
             (Some(pane_id), None) => {
                 let local_id = domain
                     .remote_to_local_pane_id(pane_id)
@@ -701,7 +740,10 @@ async fn relay<W: Write>(
                 }
                 Box::new(relay)
             }
-            _ => bail!("relay one pane with --pane-id, or a tab with --tab-of-pane"),
+            _ => bail!(
+                "relay one pane with --pane-id, a tab with --tab-of-pane, or the text of every \
+                 pane with --text-of-panes"
+            ),
         };
         while let Ok(event) = rx.recv().await {
             let flow = match event {
@@ -1232,7 +1274,7 @@ impl<W: Write> Relaying<W> for TabRelay {
                 }
             }
             Event::Input(_) | Event::InputFailed(_) | Event::InputEnded => {}
-            Event::RequestFailed(_) => {}
+            Event::RequestFailed(_) | Event::Texts(_) => {}
         }
         Ok(Flow::Continue)
     }
@@ -1264,6 +1306,174 @@ impl<W: Write> Relaying<W> for TabRelay {
                 relay.input(input, out)
             }
         }
+    }
+}
+
+/// A relay of the text of every pane of the multiplexer.
+struct TextRelay {
+    client: Client,
+    tx: smol::channel::Sender<Event>,
+    /// Each pane's text as last sent, by its multiplexer id.
+    sent: BTreeMap<PaneId, String>,
+    /// The panes, by their multiplexer ids, whose screens changed since
+    /// their text was last read.
+    changed: BTreeSet<PaneId>,
+    /// A reading of changed panes is on its way.
+    reading: bool,
+    /// A listing of the multiplexer's panes is on its way.
+    listing: bool,
+    /// The panes changed again while it was: list once more.
+    list_again: bool,
+}
+
+impl TextRelay {
+    /// Lists the multiplexer's panes: one listing at a time, and one more
+    /// after it for what changed meanwhile.
+    fn list(&mut self) {
+        if self.listing {
+            self.list_again = true;
+            return;
+        }
+        self.listing = true;
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        promise::spawn::spawn(async move {
+            tx.send(Event::Listed(client.list_panes().await)).await.ok();
+        })
+        .detach();
+    }
+
+    /// Takes in a listing of the multiplexer's panes: sends `gone` for each
+    /// pane that is gone, and has each new pane's text read.
+    fn apply<W: Write>(&mut self, panes: ListPanesResponse, out: &mut Output<W>) -> anyhow::Result<()> {
+        let ids: BTreeSet<PaneId> = panes
+            .tabs
+            .iter()
+            .filter_map(TabLayout::from_tree)
+            .flat_map(|layout| layout.pane_ids())
+            .collect();
+        let gone: Vec<PaneId> = self.sent.keys().filter(|id| !ids.contains(id)).copied().collect();
+        for pane_id in gone {
+            self.sent.remove(&pane_id);
+            self.changed.remove(&pane_id);
+            out.send_for(Some(pane_id), &Out::Gone)?;
+        }
+        for pane_id in ids {
+            if !self.sent.contains_key(&pane_id) {
+                self.changed.insert(pane_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the text of every pane that changed, one reading at a time.
+    fn read(&mut self) {
+        if self.reading || self.changed.is_empty() {
+            return;
+        }
+        self.reading = true;
+        let panes = std::mem::take(&mut self.changed);
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        promise::spawn::spawn(async move {
+            let mut texts = Vec::new();
+            for pane_id in panes {
+                let text = match millis_now() {
+                    Ok(read_at_ms) => text_of(&client, pane_id).await.map(|text| (read_at_ms, text)),
+                    Err(error) => Err(error),
+                };
+                texts.push((pane_id, text));
+            }
+            tx.send(Event::Texts(texts)).await.ok();
+        })
+        .detach();
+    }
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn millis_now() -> anyhow::Result<u64> {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("the clock is before the Unix epoch")?;
+    Ok(u64::try_from(since.as_millis())?)
+}
+
+/// The screen of the multiplexer's pane `pane_id` as text, with the escape
+/// sequences that color and style it, as `get-text --escapes` gives it.
+async fn text_of(client: &Client, pane_id: PaneId) -> anyhow::Result<String> {
+    let info = client
+        .get_dimensions(codec::GetPaneRenderableDimensions { pane_id })
+        .await?;
+    let top = info.dimensions.physical_top;
+    let bottom = top + info.dimensions.viewport_rows as StableRowIndex;
+    let screen = top..bottom + 1;
+    let lines = client
+        .get_lines(codec::GetLines {
+            pane_id,
+            lines: vec![screen],
+        })
+        .await?;
+    let lines = lines
+        .lines
+        .extract_data()
+        .0
+        .into_iter()
+        .map(|(_idx, line)| line)
+        .collect();
+    termwiz_funcs::lines_to_escapes(lines)
+}
+
+impl<W: Write> Relaying<W> for TextRelay {
+    fn handle(&mut self, event: Event, out: &mut Output<W>) -> anyhow::Result<Flow> {
+        match event {
+            Event::Output(id) | Event::Alert(id, _) => {
+                let pane = Mux::get().get_pane(id);
+                if let Some(pane) = pane.as_ref().and_then(|pane| pane.downcast_ref::<ClientPane>()) {
+                    self.changed.insert(pane.remote_pane_id());
+                }
+            }
+            Event::Tick => self.read(),
+            Event::Texts(texts) => {
+                self.reading = false;
+                for (pane_id, text) in texts {
+                    let (read_at_ms, text) = match text {
+                        Ok(read) => read,
+                        // A pane gone while it was read is said gone as
+                        // well, by the listing its removal brings.
+                        Err(error) => {
+                            out.send_for(
+                                Some(pane_id),
+                                &Out::Error {
+                                    message: format!("cannot read the pane's text: {error:#}"),
+                                    sized_by_window: None,
+                                },
+                            )?;
+                            continue;
+                        }
+                    };
+                    if self.sent.get(&pane_id) != Some(&text) {
+                        out.send_for(Some(pane_id), &Out::Text { text: text.clone(), read_at_ms })?;
+                        self.sent.insert(pane_id, text);
+                    }
+                }
+            }
+            Event::Removed(_) | Event::LayoutChanged => self.list(),
+            Event::Listed(panes) => {
+                self.listing = false;
+                self.apply(panes?, out)?;
+                if std::mem::take(&mut self.list_again) {
+                    self.list();
+                }
+            }
+            Event::Frame(_) | Event::Clipboard(..) => {}
+            Event::Input(_) | Event::InputFailed(_) | Event::InputEnded => {}
+            Event::RequestFailed(_) => {}
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn input(&mut self, _line: &str, _out: &mut Output<W>) -> anyhow::Result<()> {
+        bail!("a text relay takes no input")
     }
 }
 

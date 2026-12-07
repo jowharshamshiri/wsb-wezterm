@@ -1,10 +1,11 @@
 Relay a pane to another program over stdin and stdout: its screen as escape sequences, and keys, text, paste and mouse back as events, one JSON object per line
 
-Usage: wsb-wezterm cli relay [OPTIONS] <--pane-id <PANE_ID>|--tab-of-pane <TAB_OF_PANE>>
+Usage: wsb-wezterm cli relay [OPTIONS] <--pane-id <PANE_ID>|--tab-of-pane <TAB_OF_PANE>|--text-of-panes>
 
 Options:
       --pane-id <PANE_ID>          The pane to relay, as `wsb-wezterm cli list` shows it
       --tab-of-pane <TAB_OF_PANE>  Relay every pane of the tab that holds this pane, and the tab's layout, following the pane when it moves to another tab. Once the pane is gone, the relay goes on with the tab it was last in
       --sized-by-input             Let `resize` events size the pane, which must be alone in its tab, or with `--tab-of-pane` the tab as a whole. Without it the pane or tab keeps the size its other clients give it, and `resize` is refused
       --layout-only                With `--tab-of-pane`: relay only the tab's layout, each time it changes, and no pane: no `hello` or `screen`, and input takes only a `resize` of the tab
+      --text-of-panes              Relay the text of every pane of the multiplexer, with the escape sequences that color and style it, as `get-text --escapes` gives it: a `text` event for each pane first, then for each pane whose screen changed, at most once every half second, and `gone` for a pane that is gone. A pane that does not change costs nothing. Its input takes no event
   -h, --help                       Print help

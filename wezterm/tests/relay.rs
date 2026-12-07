@@ -163,3 +163,77 @@ fn a_relay_whose_input_ends_delivers_what_it_was_given_first_in_order() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// The `text` event of pane `pane`, from a text relay: its text, and when
+/// the relay asked for it.
+fn text_of(relay: &mut common::Relay, pane: u64, showing: &str) -> (String, u64) {
+    let event = relay.expect_where(&format!("text of pane {pane} showing {showing:?}"), |event| {
+        event["t"] == "text"
+            && event["pane"] == pane
+            && event["text"].as_str().is_some_and(|text| text.contains(showing))
+    });
+    (event["text"].as_str().unwrap().to_string(), event["read_at_ms"].as_u64().unwrap())
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn millis_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+#[test]
+fn a_text_relay_sends_each_panes_styled_text_then_only_a_changed_one() {
+    let server = Server::running(&["sh", "-c", "printf '\\033[2mfaint\\033[0m plain'; exec cat"]);
+    let first = server.panes()[0]["pane_id"].as_u64().unwrap();
+    server.wait_for_text(first, "plain");
+    let out = server.cli(&["spawn", "--pane-id", &first.to_string(), "--", "cat"]);
+    let second: u64 = out.trim().parse().unwrap();
+    let mut relay = server.relay_with(&["--text-of-panes"]);
+
+    let (text, _) = text_of(&mut relay, first, "plain");
+    assert!(
+        text.contains("\u{1b}[0;2mfaint"),
+        "the escapes that style it come with it: {:?}",
+        text
+    );
+    text_of(&mut relay, second, "");
+    let clients: Vec<Value> =
+        serde_json::from_str(&server.cli(&["list-clients", "--format", "json"])).unwrap();
+    assert_eq!(clients.len(), 1, "one client follows every pane: {:?}", clients);
+
+    let sending = millis_now();
+    server.cli(&["send-text", "--pane-id", &second.to_string(), "--no-paste", "hello\r"]);
+    let (_, read_at_ms) = text_of(&mut relay, second, "hello");
+    assert!(
+        read_at_ms >= sending,
+        "a screen showing the text was asked for after it was sent: {} < {}",
+        read_at_ms,
+        sending
+    );
+    let later = relay.events_within(Duration::from_secs(2));
+    assert!(
+        later.iter().all(|event| event["pane"] == second),
+        "a pane that did not change is not sent again: {:?}",
+        later
+    );
+}
+
+#[test]
+fn a_text_relay_says_a_pane_is_gone_and_takes_no_input() {
+    let server = Server::start();
+    let first = server.panes()[0]["pane_id"].as_u64().unwrap();
+    let out = server.cli(&["spawn", "--pane-id", &first.to_string(), "--", "cat"]);
+    let second: u64 = out.trim().parse().unwrap();
+    let mut relay = server.relay_with(&["--text-of-panes"]);
+    text_of(&mut relay, first, "");
+    text_of(&mut relay, second, "");
+
+    server.cli(&["kill-pane", "--pane-id", &second.to_string()]);
+    let gone = relay.expect("gone");
+    assert_eq!(gone["pane"], second);
+
+    relay.send(json!({"t": "text", "text": "hi"}));
+    assert!(relay.expect("error")["message"].as_str().unwrap().contains("takes no input"));
+    assert_eq!(server.panes().len(), 1, "the relay goes on with the panes there are");
+    relay.stdin.take();
+    assert!(relay.child.wait().unwrap().success());
+}
