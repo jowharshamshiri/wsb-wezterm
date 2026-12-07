@@ -426,6 +426,16 @@ impl Relay {
         }
     }
 
+    /// Every event the relay sends within `quiet`, which it ends.
+    pub fn events_within(&mut self, quiet: Duration) -> Vec<Value> {
+        let deadline = Instant::now() + quiet;
+        let mut events = Vec::new();
+        while let Ok(event) = self.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            events.push(event);
+        }
+        events
+    }
+
     /// The lines a terminal shows after the relay's paints, without their
     /// trailing blanks, joined with newlines.
     pub fn shown(&self) -> String {

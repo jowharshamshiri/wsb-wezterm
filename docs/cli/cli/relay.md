@@ -136,6 +136,29 @@ $ wsb-wezterm cli relay --tab-of-pane 0
 {"t":"key","key":"Enter","pane":1}
 ```
 
+## Relaying the text of every pane
+
+`wsb-wezterm cli relay --text-of-panes` follows every pane of the multiplexer
+over one connection and sends each pane's screen as text, with the escape
+sequences that color and style it, as `get-text --escapes` prints it: a `text`
+event for every pane first, then one for each pane whose screen changed, at
+most once every half second, and `gone` for a pane that is gone. A `text`
+event says when the relay asked for the screen (`read_at_ms`, milliseconds
+since the Unix epoch): it shows at least what the pane had taken in by then,
+such as text sent to it before. A pane whose screen cannot be read is said in
+an `error` event naming it. A pane whose screen did not change is not read
+again, so a program that keeps what each pane shows (to tell what a prompt
+holds, say) costs the multiplexer nothing while the panes are quiet. Each
+event names its pane. Its input takes no event; it runs until its stdin ends.
+
+```console
+$ wsb-wezterm cli relay --text-of-panes
+{"t":"text","text":"$ ls\r\n...","read_at_ms":1796630400000,"pane":0}
+{"t":"text","text":"\u001b(B\u001b[0;2msuggested\u001b(B\u001b[0m\r\n...","read_at_ms":1796630400004,"pane":1}
+{"t":"text","text":"$ ls\r\nREADME.md\r\n...","read_at_ms":1796630400731,"pane":0}
+{"t":"gone","pane":1}
+```
+
 ## Synopsis
 
 ```console
