@@ -196,8 +196,13 @@ the completions, the shell integration and the terminfo source. On macOS it is
 `wsb-wezterm.app`, built for macOS 11 or later, with the terminfo entry compiled into it, as
 built: whoever publishes it signs it before it is published ([below](#signing-the-macos-app)). It
 stops, saying why, unless the release line is given whole and `wsb-wezterm` carries it, no
-program carries a path of the machine it was built on, and `wsb-wezterm --version` names the
-version. The same files make the same archive, byte for byte, with no AppleDouble `._` entry.
+program carries a path of the machine it was built on, `wsb-wezterm --version` names the
+version, and `wsb-wezterm --build-info` names the version, the release line and the commit the
+release is built from. That commit is the checkout's `HEAD`, which must hold nothing else, its
+submodules included; a tree with no git metadata of its own is given it in
+`WSB_WEZTERM_SOURCE_COMMIT` (forty lower-case hexadecimal digits), and a release given none there,
+or given one its checkout is not, stops, naming it. The same files make the same archive, byte
+for byte, with no AppleDouble `._` entry.
 
 On Linux the build links with the rust-lld the toolchain ships, through cc, whichever linker
 rustc would pick for the target itself, and stops, naming the path, when the toolchain has no

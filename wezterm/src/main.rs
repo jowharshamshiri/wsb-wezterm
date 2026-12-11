@@ -713,7 +713,34 @@ fn terminate_with_error(err: anyhow::Error) -> ! {
     terminate_with_error_message(&format!("{:#}", err));
 }
 
+/// The argument `wsb-wezterm` answers with what it is, as one line of JSON, when it is the one
+/// argument it is run with: asked before anything else starts, as `--version` is.
+const BUILD_INFO: &str = "--build-info";
+
+/// What this wsb-wezterm is, read-only: the program, the version it names itself by, the commit
+/// of the fork's source it was built from (none for a build given none) and the release line it
+/// follows (none for a build from source).
+fn build_info() -> serde_json::Value {
+    serde_json::json!({
+        "program": "wsb-wezterm",
+        "version": wezterm_version::wezterm_version(),
+        "commit": wezterm_version::wezterm_source_commit(),
+        "release": wezterm_release::baked().map(|line| serde_json::json!({
+            "channel": line.channel,
+            "registry": line.registry,
+            "environment": line.environment,
+        })),
+    })
+}
+
 fn main() {
+    let mut arguments = std::env::args_os().skip(1);
+    if let (Some(first), None) = (arguments.next(), arguments.next()) {
+        if first == BUILD_INFO {
+            println!("{}", build_info());
+            return;
+        }
+    }
     config::designate_this_as_the_main_thread();
     config::assign_error_callback(mux::connui::show_configuration_error_message);
     if let Err(e) = run() {

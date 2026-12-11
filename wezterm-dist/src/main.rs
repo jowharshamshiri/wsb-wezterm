@@ -7,13 +7,19 @@
 //! `wsb-wezterm-dist release --platform <platform> --out-dir <dir>` makes one archive, on a
 //! machine of that platform, and prints its path. The build is given its release line, which
 //! wezterm-release bakes into `wsb-wezterm`, and which names the build by version.txt; an
-//! archive is never made without one.
+//! archive is never made without one. It is built from exactly a commit, which `wsb-wezterm
+//! --build-info` names: the checkout's own, clean, or, for a tree with no git metadata of its
+//! own, the one given in `WSB_WEZTERM_SOURCE_COMMIT`.
 
 // wezterm-release's build script's own reading of the release line: this tool reads the
 // variables as it does, and leaves the baking, and the name it bakes into, to it.
 #[allow(dead_code)]
 #[path = "../../wezterm-release/release_line.rs"]
 mod release_line;
+// The fork's reading of the commit a build is given, which a release names.
+#[allow(dead_code)]
+#[path = "../../wezterm-version/source_commit.rs"]
+mod source_commit;
 
 mod archive;
 mod build;
@@ -113,10 +119,11 @@ fn release(platform: &str, out_dir: &Path) -> Result<()> {
     let version = build::version(&repo)?;
     // Before the build, which takes long: an archive without them is not made.
     let line = release_line(&|name| std::env::var(name).ok())?;
+    let commit = build::source_commit(&repo, &|name| std::env::var(name).ok())?;
     let macos = platform.starts_with("darwin-");
     // macOS 11 is the first macOS on Apple silicon, the one macOS platform released.
-    let built = build::build(&repo, macos.then_some("11.0"))?;
-    build::check(&built, &version, &line)?;
+    let built = build::build(&repo, macos.then_some("11.0"), &commit)?;
+    build::check(&built, &version, &line, &commit)?;
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {}", out_dir.display(), e))?;
     let terminfo = out_dir.join(format!(".terminfo-{}", std::process::id()));
