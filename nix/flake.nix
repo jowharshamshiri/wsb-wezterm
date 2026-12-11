@@ -156,19 +156,6 @@
                   --add-needed "${pkgs.libGL}/lib/libEGL.so.1" \
                   --add-needed "${pkgs.vulkan-loader}/lib/libvulkan.so.1" \
                   $out/bin/wsb-wezterm-gui
-              ''
-              + lib.optionalString stdenv.isDarwin /* bash */ ''
-                mkdir -p "$out/Applications"
-                OUT_APP="$out/Applications/wsb-wezterm.app"
-                cp -r assets/macos/wsb-wezterm.app "$OUT_APP"
-                rm $OUT_APP/*.dylib
-                cp -r assets/shell-integration/* "$OUT_APP/Contents/Resources"
-                # macOS will only recognize our application bundle
-                # if the binaries are inside of it. Move them there
-                # and create symbolic links for them in bin/.
-                mkdir -p "$OUT_APP/Contents/MacOS"
-                mv $out/bin/{wsb-wezterm,wsb-wezterm-mux-server,wsb-wezterm-gui,wsb-wezterm-strip-ansi-escapes} "$OUT_APP/Contents/MacOS"
-                ln -s "$OUT_APP/Contents/MacOS"/{wsb-wezterm,wsb-wezterm-mux-server,wsb-wezterm-gui,wsb-wezterm-strip-ansi-escapes} "$out/bin"
               '';
 
             preBuild = ''
