@@ -1,9 +1,22 @@
+#[path = "source_commit.rs"]
+mod source_commit;
+
 /// The variable that makes a build a release (see wezterm-release's `release_line.rs`).
 const RELEASE_CHANNEL: &str = "BAHRAMJ_RELEASE_CHANNEL";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=source_commit.rs");
     println!("cargo:rerun-if-env-changed={}", RELEASE_CHANNEL);
+    println!(
+        "cargo:rerun-if-env-changed={}",
+        source_commit::SOURCE_COMMIT
+    );
+    match source_commit::given(&|name| std::env::var(name).ok()) {
+        Ok(Some(commit)) => println!("cargo:rustc-env={}={}", source_commit::BAKED, commit),
+        Ok(None) => {}
+        Err(e) => panic!("{}", e),
+    }
 
     let mut ci_tag = String::new();
     // A release names itself by the version it is published as, the repository's

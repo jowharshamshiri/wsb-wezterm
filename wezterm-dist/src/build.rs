@@ -1,7 +1,7 @@
 //! Building the programs, and checking what was built before it is archived.
 
 use crate::layout::PROGRAMS;
-use crate::Result;
+use crate::{source_commit, Result};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -123,7 +123,65 @@ fn link_flags(target: &str, sysroot: &Path) -> Result<Vec<String>> {
 
 /// Builds the programs for this machine's platform, given the release line in the
 /// environment, which the build bakes into `wsb-wezterm`.
-pub fn build(repo: &Path, macos_deployment_target: Option<&str>) -> Result<Built> {
+/// Runs git in `repo` with the environment's repository variables removed, which a hook sets
+/// and which would point git elsewhere; its output, trimmed.
+fn git(repo: &Path, args: &[&str]) -> Result<String> {
+    let out = run(Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE"))?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// The commit a release is built from: the checkout's own HEAD when it holds nothing else, its
+/// submodules included, or, for a tree with no git metadata of its own (a release guest's), the
+/// commit `get` gives in [`source_commit::SOURCE_COMMIT`]; one given that the checkout is not is
+/// refused, naming both. A release says it was built from that commit (`--build-info`).
+pub fn source_commit(repo: &Path, get: &dyn Fn(&str) -> Option<String>) -> Result<String> {
+    let given = source_commit::given(get)?;
+    if !repo.join(".git").exists() {
+        return given.ok_or_else(|| {
+            format!(
+                "{} has no git metadata of its own, and {} names no commit: a release says the \
+                 commit it is built from",
+                repo.display(),
+                source_commit::SOURCE_COMMIT
+            )
+        });
+    }
+    let changed = git(repo, &["status", "--porcelain", "--ignore-submodules=none"])?;
+    if !changed.is_empty() {
+        return Err(format!(
+            "{} holds changes no commit has, and a release is built from exactly a commit: {}",
+            repo.display(),
+            changed.lines().take(10).collect::<Vec<_>>().join("; ")
+        ));
+    }
+    let head = git(repo, &["rev-parse", "HEAD"])?;
+    if !source_commit::is_commit(&head) {
+        return Err(format!(
+            "{} names its HEAD as {:?}, not a commit",
+            repo.display(),
+            head
+        ));
+    }
+    match given {
+        Some(given) if given != head => Err(format!(
+            "{} names {}, and the checkout at {} is {}: a release names the commit it is built from",
+            source_commit::SOURCE_COMMIT,
+            given,
+            repo.display(),
+            head
+        )),
+        _ => Ok(head),
+    }
+}
+
+/// Builds the programs, given `commit`, which `wsb-wezterm` names.
+pub fn build(repo: &Path, macos_deployment_target: Option<&str>, commit: &str) -> Result<Built> {
     let meta: serde_json::Value = serde_json::from_slice(&run(Command::new("cargo")
         .current_dir(repo)
         .args(["metadata", "--format-version", "1", "--locked"]))?)
@@ -158,6 +216,7 @@ pub fn build(repo: &Path, macos_deployment_target: Option<&str>) -> Result<Built
     let mut cmd = Command::new("cargo");
     cmd.current_dir(repo)
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}"))
+        .env(source_commit::SOURCE_COMMIT, commit)
         .args([
             "build",
             "--locked",
@@ -227,10 +286,23 @@ fn executable(line: &str) -> Result<Option<(&'static str, PathBuf)>> {
     Ok(Some((name, PathBuf::from(path))))
 }
 
-/// Holds the programs to what a release is: none carries the build machine's paths,
-/// `wsb-wezterm`, which upgrades the set, carries the release line it was given, and says it is
-/// this version.
-pub fn check(built: &Built, version: &str, line: &str) -> Result<()> {
+/// What a release of `version` built from `commit` on the release line `line` (as the build
+/// bakes it: registry, channel, environment, roots, charter roots) answers to `--build-info`.
+pub fn expected_build_info(version: &str, commit: &str, line: &str) -> serde_json::Value {
+    let parts: Vec<&str> = line.split(' ').collect();
+    serde_json::json!({
+        "program": "wsb-wezterm",
+        "version": version,
+        "commit": commit,
+        "release": {"channel": parts[1], "registry": parts[0], "environment": parts[2]},
+    })
+}
+
+/// Holds the programs to what a release is: none carries the build machine's paths, and
+/// `wsb-wezterm`, which upgrades the set, carries the release line it was given, says it is
+/// this version, and says in `--build-info` that it is this version built from `commit` on
+/// that line.
+pub fn check(built: &Built, version: &str, line: &str, commit: &str) -> Result<()> {
     for (name, path) in &built.programs {
         let bytes =
             std::fs::read(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
@@ -250,13 +322,31 @@ pub fn check(built: &Built, version: &str, line: &str) -> Result<()> {
                     line
                 ));
             }
-            let says = says_version(path)?;
-            if says != format!("wsb-wezterm {}", version) {
+            let said = says(path, "--version")?;
+            if said != format!("wsb-wezterm {}", version) {
                 return Err(format!(
                     "{} says {:?}, and the release is wsb-wezterm {}",
                     path.display(),
-                    says,
+                    said,
                     version
+                ));
+            }
+            let answered = says(path, "--build-info")?;
+            let info: serde_json::Value = serde_json::from_str(&answered).map_err(|e| {
+                format!(
+                    "{} --build-info printed {:?}, not JSON: {}",
+                    path.display(),
+                    answered,
+                    e
+                )
+            })?;
+            let expected = expected_build_info(version, commit, line);
+            if info != expected {
+                return Err(format!(
+                    "{} --build-info says {}, and the release is {}",
+                    path.display(),
+                    info,
+                    expected
                 ));
             }
         }
@@ -272,11 +362,11 @@ fn carried<'a>(bytes: &[u8], paths: &'a [PathBuf]) -> Option<&'a PathBuf> {
     })
 }
 
-/// The first line `<program> --version` prints, run with nothing of this machine's
+/// The first line `<program> <argument>` prints, run with nothing of this machine's
 /// environment but its path.
-fn says_version(program: &Path) -> Result<String> {
+fn says(program: &Path, argument: &str) -> Result<String> {
     let mut cmd = Command::new(program);
-    cmd.arg("--version").env_clear();
+    cmd.arg(argument).env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);
     }
@@ -352,35 +442,152 @@ mod tests {
             .contains("not the <major>.<minor>.<patch>"));
     }
 
-    /// The program is held to its line and its version.
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A stand-in wsb-wezterm that carries `line` in its bytes, as a released one does, and says
+    /// `version` for --version and `info` for --build-info.
     #[cfg(unix)]
-    #[test]
-    fn wsb_wezterm_is_held_to_its_line_and_its_version() {
+    fn stand_in(dir: &Path, line: &str, version: &str, info: &str) -> Built {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("wsb-wezterm");
-        let line = "https://r.example release prod a,b,c d,e,f";
+        let program = dir.join("wsb-wezterm");
         std::fs::write(
             &program,
-            format!("#!/bin/sh\n# {}\necho 'wsb-wezterm 1.2.3'\n", line),
+            format!(
+                "#!/bin/sh\n# {}\n[ \"$1\" = --build-info ] && {{ printf '%s\\n' '{}'; exit 0; }}\nprintf '%s\\n' '{}'\n",
+                line, info, version
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let built = Built {
-            programs: vec![("wsb-wezterm", program.clone())],
+        Built {
+            programs: vec![("wsb-wezterm", program)],
             machine_paths: vec![],
-        };
-        assert!(check(&built, "1.2.3", line).is_ok());
-        assert!(check(&built, "1.2.4", line)
+        }
+    }
+
+    /// The program is held to its line, its version and the commit it names.
+    #[cfg(unix)]
+    #[test]
+    fn wsb_wezterm_is_held_to_its_line_its_version_and_its_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = "https://r.example release prod a,b,c d,e,f";
+        let info = expected_build_info("1.2.3", COMMIT, line).to_string();
+        let built = stand_in(dir.path(), line, "wsb-wezterm 1.2.3", &info);
+        assert!(check(&built, "1.2.3", line, COMMIT).is_ok());
+        assert!(check(&built, "1.2.4", line, COMMIT)
             .unwrap_err()
             .contains("says \"wsb-wezterm 1.2.3\""));
         assert!(check(
             &built,
             "1.2.3",
-            "https://r.example nightly prod a,b,c d,e,f"
+            "https://r.example nightly prod a,b,c d,e,f",
+            COMMIT
         )
         .unwrap_err()
         .contains("without the release line"));
+        let other = "f".repeat(40);
+        let error = check(&built, "1.2.3", line, &other).unwrap_err();
+        assert!(
+            error.contains("--build-info") && error.contains(COMMIT),
+            "{}",
+            error
+        );
+        let none = stand_in(
+            dir.path(),
+            line,
+            "wsb-wezterm 1.2.3",
+            &serde_json::json!({"program": "wsb-wezterm", "version": "1.2.3", "commit": null,
+                                "release": {"channel": "release", "registry": "https://r.example",
+                                            "environment": "prod"}})
+            .to_string(),
+        );
+        assert!(check(&none, "1.2.3", line, COMMIT)
+            .unwrap_err()
+            .contains("--build-info"));
+    }
+
+    #[test]
+    fn a_release_says_what_it_is_in_the_shape_every_published_program_does() {
+        assert_eq!(
+            expected_build_info(
+                "1.2.3",
+                COMMIT,
+                "https://r.example nightly staging a,b,c d,e,f"
+            ),
+            serde_json::json!({
+                "program": "wsb-wezterm",
+                "version": "1.2.3",
+                "commit": COMMIT,
+                "release": {"channel": "nightly", "registry": "https://r.example", "environment": "staging"},
+            })
+        );
+    }
+
+    /// Runs git in `dir` with nothing of the machine's configuration.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", dir.join(".no-global-config"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?}: {:?}", args, out);
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A release is built from exactly a commit: its checkout's own, clean, or the one its build
+    /// is given for a tree with no git metadata of its own, as a release guest's is; never none,
+    /// a commit of another shape, or a commit the checkout is not.
+    #[test]
+    fn a_release_is_built_from_exactly_a_commit() {
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            source_commit(plain.path(), &|_| Some(COMMIT.to_string())).unwrap(),
+            COMMIT
+        );
+        let error = source_commit(plain.path(), &|_| None).unwrap_err();
+        assert!(
+            error.contains("no git metadata") && error.contains("WSB_WEZTERM_SOURCE_COMMIT"),
+            "{}",
+            error
+        );
+        let error = source_commit(plain.path(), &|_| Some("abc".to_string())).unwrap_err();
+        assert!(
+            error.contains("WSB_WEZTERM_SOURCE_COMMIT") && error.contains("abc"),
+            "{}",
+            error
+        );
+
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]);
+        std::fs::write(repo.path().join("tracked"), "one").unwrap();
+        git(repo.path(), &["add", "tracked"]);
+        git(repo.path(), &["commit", "-q", "-m", "one"]);
+        let head = git(repo.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(source_commit(repo.path(), &|_| None).unwrap(), head);
+        assert_eq!(
+            source_commit(repo.path(), &|_| Some(head.clone())).unwrap(),
+            head
+        );
+        let error = source_commit(repo.path(), &|_| Some(COMMIT.to_string())).unwrap_err();
+        assert!(error.contains(COMMIT) && error.contains(&head), "{}", error);
+        std::fs::write(repo.path().join("new"), "").unwrap();
+        let error = source_commit(repo.path(), &|_| None).unwrap_err();
+        assert!(
+            error.contains("exactly a commit") && error.contains("new"),
+            "{}",
+            error
+        );
     }
 
     /// The program `name` on `PATH`, which a test needs for `why`. Its absence fails the test,
