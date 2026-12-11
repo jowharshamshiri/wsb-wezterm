@@ -193,7 +193,8 @@ named by `version.txt`. On Linux its one directory `wsb-wezterm/` holds `wsb-wez
 `open-wsb-wezterm-here`, `LICENSE.md`, and under `share/` and `etc/` what a package puts in the
 system's places: the desktop entry, the icon, the app's metadata, the file manager's extension,
 the completions, the shell integration and the terminfo source. On macOS it is
-`wsb-wezterm.app`, built for macOS 11 or later, with the terminfo entry compiled into it. It
+`wsb-wezterm.app`, built for macOS 11 or later, with the terminfo entry compiled into it, as
+built: whoever publishes it signs it before it is published ([below](#signing-the-macos-app)). It
 stops, saying why, unless the release line is given whole and `wsb-wezterm` carries it, no
 program carries a path of the machine it was built on, and `wsb-wezterm --version` names the
 version. The same files make the same archive, byte for byte, with no AppleDouble `._` entry.
@@ -211,6 +212,23 @@ one they do not find.
 
 A build given no release line, `cargo build` included, is a build from source:
 `wsb-wezterm upgrade` says it has no release line to follow.
+
+## Signing the macOS app
+
+wsb-wezterm names no signing identity of its own: whoever packages or publishes `wsb-wezterm.app`
+signs it with theirs. `ci/deploy.sh` on macOS runs the program `WSB_WEZTERM_MACOS_SIGNER` names on
+the app it assembled, as `<program> <path to wsb-wezterm.app>`, before it zips it, and stops
+without one, naming the variable: it never packages the app unsigned or signed ad hoc. A release
+archive from `wezterm-dist` holds the app as built, for its publisher to sign before publishing.
+
+What macOS keeps a grant against (Accessibility, Screen Recording, Full Disk Access, Automation)
+is the app's designated requirement. For a grant to hold from one build to the next, a signer
+gives every build the same one, naming no hash of the code: each program in `Contents/MacOS`
+other than the bundle's executable signed first, then the bundle as `com.bahramj.wsb-wezterm`, its
+Info.plist's identifier, each under a requirement such as `identifier "<identifier>" and anchor
+apple generic and certificate leaf[subject.OU] = <team>`, and with the hardened runtime and a
+secure timestamp where the app is to be notarized. A requirement that names the team rather than
+the certificate holds across renewals of the certificate too.
 
 ## Submitting a Pull Request
 

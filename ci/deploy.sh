@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packages a release build of wsb-wezterm for the platform it runs on:
-# a zip holding wsb-wezterm.app on macOS, a zip and an installer on Windows,
+# a zip holding wsb-wezterm.app, signed, on macOS, a zip and an installer on Windows,
 # an rpm on Fedora, CentOS and SUSE, a deb on Debian, Ubuntu and Pop!_OS,
 # and an apk on Alpine. The programs are those `cargo build --release` made
 # in TARGET_DIR (the first argument, `target` when there is none).
@@ -52,45 +52,18 @@ case $OSTYPE in
       fi
     done
 
-    set +x
-    if [ -n "$MACOS_TEAM_ID" ] ; then
-      MACOS_PW=$(echo $MACOS_CERT_PW | base64 --decode)
-
-      # Remove pesky additional quotes from default-keychain output
-      def_keychain=$(eval echo $(security default-keychain -d user))
-      echo "Default keychain is $def_keychain"
-      echo "Speculative delete of build.keychain"
-      security delete-keychain build.keychain || true
-      echo "Create build.keychain"
-      security create-keychain -p "$MACOS_PW" build.keychain
-      echo "Make build.keychain the default"
-      security default-keychain -d user -s build.keychain
-      echo "Unlock build.keychain"
-      security unlock-keychain -p "$MACOS_PW" build.keychain
-      echo "Import .p12 data"
-      echo $MACOS_CERT | base64 --decode > /tmp/certificate.p12
-      security import /tmp/certificate.p12 -k build.keychain -P "$MACOS_PW" -T /usr/bin/codesign
-      rm /tmp/certificate.p12
-      echo "Grant apple tools access to build.keychain"
-      security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_PW" build.keychain
-      echo "Codesign"
-      /usr/bin/codesign --keychain build.keychain --force --options runtime \
-        --entitlements ci/macos-entitlement.plist --deep --sign "$MACOS_TEAM_ID" $app/
-      echo "Restore default keychain"
-      security default-keychain -d user -s $def_keychain
-      echo "Remove build.keychain"
-      security delete-keychain build.keychain || true
+    # The app is signed by the program WSB_WEZTERM_MACOS_SIGNER names, run as
+    # `<program> <app>`, before it is packaged: whoever packages wsb-wezterm
+    # signs it with their own identity, under a designated requirement that
+    # does not change from build to build, so the permissions macOS keeps for
+    # the app hold across builds. A package is not made unsigned.
+    if [[ -z "${WSB_WEZTERM_MACOS_SIGNER:-}" ]] ; then
+      echo "WSB_WEZTERM_MACOS_SIGNER is not set: it names the program that signs $app before it is packaged, and no macOS package is made unsigned" >&2
+      exit 1
     fi
+    "$WSB_WEZTERM_MACOS_SIGNER" "$app"
 
-    set -x
     zip -r $zipname $zipdir
-    set +x
-
-    if [ -n "$MACOS_TEAM_ID" ] ; then
-      echo "Notarize"
-      xcrun notarytool submit $zipname --wait --team-id "$MACOS_TEAM_ID" --apple-id "$MACOS_APPLEID" --password "$MACOS_APP_PW"
-    fi
-    set -x
     ;;
   msys|cygwin)
     zipdir=wsb-wezterm-windows-$TAG_NAME
