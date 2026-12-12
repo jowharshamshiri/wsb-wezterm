@@ -6,22 +6,15 @@ official packages, but it should give a sense of what is intended to go where.
 
 ## Versioning
 
-wsb-wezterm's version number is derived from the date of the commit it was
-built from:
-
-```
-git -c "core.abbrev=8" show -s "--format=%cd-%h" "--date=format:%Y%m%d-%H%M%S"
-```
-
-If you are not building wsb-wezterm from its git repo, wsb-wezterm reads a file
-named `.tag` in the root of its source tree to determine the version: write the
-version above into it.
+wsb-wezterm's version number is the one wsb gives the project, held in
+`version.txt` at the root of its source tree, such as `1.70.3718`; wsb's commit
+stamp steps it with every commit. Every program prints it for `--version`.
 
 If you must decorate wsb-wezterm's version, then it is recommend that you append
 your supplemental extra version information on the end of wsb-wezterm's
 version.
 
-For example: `YYYYMMDD-HHMMSS-HASH-EXTRA`.
+For example: `1.70.3718-EXTRA`.
 
 If `-` is illegal in your package management system, then it is recommended
 that you substitute either `.` or `_` to separate the portions of the version

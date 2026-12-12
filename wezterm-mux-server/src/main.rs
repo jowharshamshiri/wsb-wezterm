@@ -20,7 +20,7 @@ mod stopping;
 #[command(
     name = "wsb-wezterm-mux-server",
     about = "wsb-wezterm, a fork of WezTerm, Wez Furlong's terminal emulator\nhttps://github.com/jowharshamshiri/wsb-wezterm",
-    version = config::wezterm_version(),
+    version = wezterm_version::wezterm_version(),
     trailing_var_arg = true,
 )]
 struct Opt {

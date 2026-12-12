@@ -68,7 +68,7 @@ pub use termwindow::{set_window_class, set_window_position, TermWindow, ICON_DAT
 #[command(
     name = "wsb-wezterm-gui",
     about = "wsb-wezterm, a fork of WezTerm, Wez Furlong's terminal emulator\nhttps://github.com/jowharshamshiri/wsb-wezterm",
-    version = config::wezterm_version()
+    version = wezterm_version::wezterm_version()
 )]
 struct Opt {
     /// Skip loading wsb-wezterm.lua

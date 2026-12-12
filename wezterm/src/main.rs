@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context};
 use clap::builder::ValueParser;
 use clap::{Parser, ValueEnum, ValueHint};
 use clap_complete::{generate as generate_completion, shells, Generator as CompletionGenerator};
-use config::{wezterm_version, ConfigHandle};
+use config::ConfigHandle;
 use mux::Mux;
 use std::ffi::OsString;
 use std::io::Read;
@@ -25,7 +25,7 @@ mod cli;
 #[command(
     name = "wsb-wezterm",
     about = "wsb-wezterm, a fork of WezTerm, Wez Furlong's terminal emulator\nhttps://github.com/jowharshamshiri/wsb-wezterm",
-    version = wezterm_version()
+    version = wezterm_version::wezterm_version()
 )]
 pub struct Opt {
     /// Skip loading wsb-wezterm.lua
@@ -797,7 +797,8 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         SubCommand::Upgrade => {
-            let outcome = wezterm_release::upgrade(wezterm_version()).map_err(|e| anyhow!(e))?;
+            let outcome = wezterm_release::upgrade(wezterm_version::wezterm_version())
+                .map_err(|e| anyhow!(e))?;
             println!("{}", outcome);
             Ok(())
         }

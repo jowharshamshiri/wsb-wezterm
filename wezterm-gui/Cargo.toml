@@ -100,6 +100,7 @@ wezterm-client.workspace = true
 wezterm-dynamic.workspace = true
 wezterm-font.workspace = true
 wezterm-gui-subcommands.workspace = true
+wezterm-version.workspace = true
 wezterm-mux-server-impl.workspace = true
 wezterm-open-url.workspace = true
 wezterm-ssh.workspace = true

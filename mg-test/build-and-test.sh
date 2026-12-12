@@ -15,10 +15,9 @@ mkdir -p "$logs"
 say() { printf 'wsb-wezterm-test: %s\n' "$*"; }
 die() { say "$*" >&2; exit 1; }
 
-# The guest has no git: the build names itself by `.tag`, which the run
-# ships (see mg-test.yaml).
-[ -s .tag ] || die "the source has no .tag; write one before the run, as mg-test.yaml says"
-say "building $(cat .tag)"
+# The build names itself by version.txt.
+[ -s version.txt ] || die "the source has no version.txt, which the build names itself by"
+say "building $(cat version.txt)"
 
 # What installing QuickRust needs and an image may not have.
 for tool in curl jq; do

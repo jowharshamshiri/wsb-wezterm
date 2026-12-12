@@ -23,6 +23,11 @@ fn profile_output_dir() -> std::path::PathBuf {
         .to_path_buf()
 }
 
+// The version every program names itself by, which the Windows resource gives too.
+#[cfg(windows)]
+#[path = "../wezterm-version/version_file.rs"]
+mod version_file;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -87,37 +92,12 @@ fn main() {
             }
         }
 
-        // If a file named `.tag` is present, we'll take its contents for the
-        // version number that we report in wsb-wezterm -h.
-        let mut ci_tag = String::new();
-        if let Ok(tag) = std::fs::read("../.tag") {
-            if let Ok(s) = String::from_utf8(tag) {
-                ci_tag = s.trim().to_string();
-                println!("cargo:rerun-if-changed=../.tag");
-            }
-        }
-        let version = if ci_tag.is_empty() {
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(&[
-                "-c",
-                "core.abbrev=8",
-                "show",
-                "-s",
-                "--format=%cd-%h",
-                "--date=format:%Y%m%d-%H%M%S",
-            ]);
-            if let Ok(output) = cmd.output() {
-                if output.status.success() {
-                    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-                } else {
-                    "UNKNOWN".to_owned()
-                }
-            } else {
-                "UNKNOWN".to_owned()
-            }
-        } else {
-            ci_tag
-        };
+        // The version every program names itself by, version.txt (wezterm-version's build
+        // script), which the program's file version gives too.
+        println!("cargo:rerun-if-changed=../version.txt");
+        println!("cargo:rerun-if-changed=../wezterm-version/version_file.rs");
+        let version = version_file::read(&repo_dir.join("version.txt"))
+            .unwrap_or_else(|e| panic!("wsb-wezterm is named by its version.txt: {}", e));
 
         let rcfile_name = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("resource.rc");
         let mut rcfile = std::fs::File::create(&rcfile_name).unwrap();

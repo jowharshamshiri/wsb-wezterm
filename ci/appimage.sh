@@ -16,7 +16,10 @@ install -Dm644 assets/wsb-wezterm-nautilus.py AppDir/usr/share/nautilus-python/e
 
 [ -x /tmp/linuxdeploy ] || ( curl -L 'https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage' -o /tmp/linuxdeploy && chmod +x /tmp/linuxdeploy )
 
-TAG_NAME=${TAG_NAME:-$(git -c "core.abbrev=8" show -s "--format=%cd-%h" "--date=format:%Y%m%d-%H%M%S")}
+# The package is named TAG_NAME, or else by the version every program names
+# itself by, version.txt.
+TAG_NAME=${TAG_NAME:-$(tr -d '[:space:]' < version.txt)}
+test -n "$TAG_NAME" || { echo "version.txt names no version, and TAG_NAME is not set" >&2; exit 1; }
 distro=$(lsb_release -is 2>/dev/null || sh -c "source /etc/os-release && echo \$NAME")
 distver=$(lsb_release -rs 2>/dev/null || sh -c "source /etc/os-release && echo \$VERSION_ID")
 

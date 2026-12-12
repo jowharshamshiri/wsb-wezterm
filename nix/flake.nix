@@ -105,18 +105,8 @@
             pname = "wsb-wezterm";
             src = ./..;
 
-            # Rebuild the usual version number of the project from info of commit being built.
-            # Format: `<date>-<time>-<shorthash>` (Example: `20200608-110940-3fb3a61`)
-            # note: adds `-dirty` when the build includes uncomitted changes
-            version = (
-              builtins.concatStringsSep "-" (
-                # note: `self.lastModifiedDate` looks like `20240209045744`
-                # So this match gives list with 2 items: `20240209` (date) & `045744` (time)
-                builtins.match "(.{8})(.{6})" self.lastModifiedDate
-                ++ [ (builtins.substring 0 8 self.rev or self.dirtyRev) ]
-                ++ lib.lists.optional (self ? dirtyRev) "dirty"
-              )
-            );
+            # The version every program names itself by: the one wsb gives the project, version.txt.
+            version = lib.removeSuffix "\n" (builtins.readFile ../version.txt);
 
             cargoLock = {
               lockFile = ../Cargo.lock;
@@ -134,8 +124,6 @@
             '';
 
             postPatch = ''
-              echo ${finalAttrs.version} > .tag
-
               # tests are failing with: Unable to exchange encryption keys
               rm -r wezterm-ssh/tests
 

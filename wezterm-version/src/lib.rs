@@ -1,6 +1,7 @@
+/// The version wsb gives the project, its version.txt, as the build read it (see build.rs): every
+/// program names itself by it, from the moment it starts.
 pub fn wezterm_version() -> &'static str {
-    // See build.rs
-    env!("WSB_WEZTERM_CI_TAG")
+    env!("WSB_WEZTERM_VERSION")
 }
 
 pub fn wezterm_target_triple() -> &'static str {
