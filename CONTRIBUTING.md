@@ -223,9 +223,16 @@ own folders hold, so C is compiled against glibc 2.34's headers alone whatever g
 machine has. zig hands a call that compiles nothing, such as the `--version` cc-rs asks, to clang as
 it is, and clang takes no glibc in a target: such a call is run for `x86_64-linux-gnu`, and one
 asking where a toolchain's files are (`-print-file-name`) is refused, as clang would answer it about
-the building machine's own. Before archiving, it reads each program's version needs with `readelf`
-and stops, naming each one, if a program needs a glibc version newer than 2.34, or one that names
-no glibc release, unless the need is weak, which the dynamic loader passes over.
+the building machine's own. The compilers and the linker, zig's cache and the copy of the header
+folders less glibc's are made in a temporary folder of their own, in the system's folder for
+temporary files (`TMPDIR`), outside cargo's build folder, and removed when the build ends: they
+hold symbolic links (the copy is made of links, and zig keeps an `lld.id` link beside each library
+it links and caches), and the build folder, which is kept for the next build in a cache that takes
+no link, must hold none. So zig builds its stand-in libraries and libc++ again for each release. On
+every platform a build that leaves a symbolic link in cargo's build folder stops, naming the links.
+Before archiving, it reads each program's version needs with `readelf` and stops, naming each one,
+if a program needs a glibc version newer than 2.34, or one that names no glibc release, unless the
+need is weak, which the dynamic loader passes over.
 
 wsb-wezterm-dist's tests check this on any Linux machine, whatever its glibc: they compile C as C23
 with `_GNU_SOURCE`, C++, and Rust calling functions whose newest versions are newer than 2.34
@@ -235,9 +242,12 @@ linked, and check that the program needs no glibc newer than 2.34 and runs; that
 a program's need of a newer version of a stand-in glibc; that C naming `/usr/include` compiles
 against glibc 2.34's headers, and C and C++ naming a stand-in for it, holding a library's headers
 and C library headers that stop a compile reaching them, find the library's and none of the
-others; and that the compilers answer `--version`, `-dumpmachine` and the other questions about
-themselves. They need `zig`, `cc` and `readelf` on `PATH`, and `stdlib.h` in `/usr/include`, and
-fail naming the one they do not find.
+others; that the compilers answer `--version`, `-dumpmachine` and the other questions about
+themselves; that zig, compiling and linking with the copy of a header folder, leaves no symbolic
+link in the folder it builds in and nothing once it is done, though its own folder holds links
+while it is used; and that a build folder holding a symbolic link, to a file, a folder or nothing,
+is refused, naming each. They need `zig`, `cc` and `readelf` on `PATH`, and `stdlib.h` in
+`/usr/include`, and fail naming the one they do not find.
 
 A build given no release line, `cargo build` included, is a build from source:
 `wsb-wezterm upgrade` says it has no release line to follow.

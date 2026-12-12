@@ -19,9 +19,9 @@ flate2.workspace = true
 mg-srel.workspace = true
 serde_json.workspace = true
 tar.workspace = true
+# The folder zig compiles and links a Linux release in, outside the build folder (glibc.rs).
+tempfile.workspace = true
 # The updater, whose platforms, archive names and unpacking the archives are made for: what
 # wsb-wezterm-dist packs is what `wsb-wezterm upgrade` installs.
 wezterm-release.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
