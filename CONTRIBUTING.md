@@ -204,16 +204,29 @@ submodules included; a tree with no git metadata of its own is given it in
 or given one its checkout is not, stops, naming it. The same files make the same archive, byte
 for byte, with no AppleDouble `._` entry.
 
-On Linux the build links with the rust-lld the toolchain ships, through cc, whichever linker
-rustc would pick for the target itself, and stops, naming the path, when the toolchain has no
-`lib/rustlib/<triple>/bin/gcc-ld/ld.lld`. std reaches `pidfd_spawnp` and `pidfd_getpid` (glibc
-2.39) weakly, and runs without them; rust-lld makes a glibc version needed only that way a weak
-need, which an older glibc starts the programs past, where GNU ld would make it a hard one.
-wsb-wezterm-dist's tests check this on any Linux machine, whatever its glibc: they build a
-library with two symbol versions, an older copy holding only the first, and a program that
-references the second weakly, linked as a release is, and check that it needs the second version
-weakly and starts on the older copy. They need `cc` and `readelf` on `PATH`, and fail naming the
-one they do not find.
+A Linux release runs on glibc 2.34 or newer. A program needs the glibc it is compiled and linked
+against, not the one it is meant for: each symbol it takes from the C library is bound to the newest
+version of it the linked library defines (`atan2f` linked against glibc 2.43 needs `GLIBC_2.43`,
+from Rust as from C), and glibc 2.38's headers turn C's `strtol` into `__isoc23_strtol` in C23 and
+with `_GNU_SOURCE`. So on Linux `wezterm-dist` compiles the C and C++ and links the programs with
+zig, for `x86_64-linux-gnu.2.34`: zig carries glibc 2.34's headers and links against stand-ins of
+its libraries that define only the symbol versions it has, and links C++ with its own libc++,
+statically. OpenSSL, which a build from source on Linux takes from the system, is built from its
+source and linked statically, as on macOS (`--features openssl/vendored`), so a release needs no
+libssl of the machine's. It takes the `zig` on `PATH`, and stops, naming `PATH`, when there is none.
+The system's other libraries (X11, xcb, xkbcommon, Wayland, fontconfig, zlib) are linked by name as
+the building machine has them, and are the running machine's own. Before archiving, it reads each
+program's version needs with `readelf` and stops, naming each one, if a program needs a glibc
+version newer than 2.34, or one that names no glibc release, unless the need is weak, which the
+dynamic loader passes over.
+
+wsb-wezterm-dist's tests check this on any Linux machine, whatever its glibc: they compile C as C23
+with `_GNU_SOURCE`, C++, and Rust calling functions whose newest versions are newer than 2.34
+(`hypot`, `cfgetispeed`, `atan2f`, `coshf`), and a library there is only a static archive of, named
+without its kind as a build script names the OpenSSL built from source, link them as a release is
+linked, and check that the program needs no glibc newer than 2.34 and runs; and that the check names
+a program's need of a newer version of a stand-in glibc. They need `zig`, `cc` and `readelf` on
+`PATH`, and fail naming the one they do not find.
 
 A build given no release line, `cargo build` included, is a build from source:
 `wsb-wezterm upgrade` says it has no release line to follow.
