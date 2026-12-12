@@ -23,6 +23,7 @@ mod source_commit;
 
 mod archive;
 mod build;
+mod glibc;
 mod layout;
 
 use std::path::{Path, PathBuf};
@@ -90,6 +91,10 @@ fn release_line(get: &dyn Fn(&str) -> Option<String>) -> Result<String> {
     })
 }
 
+/// The oldest glibc the Linux release runs on: every program is compiled and linked for it, and
+/// none that needs a newer one is archived.
+const GLIBC_FLOOR: &str = "2.34";
+
 /// The platforms wsb-wezterm is released for, by the registry's names.
 const PLATFORMS: [&str; 2] = ["linux-x86_64", "darwin-arm64"];
 
@@ -121,8 +126,14 @@ fn release(platform: &str, out_dir: &Path) -> Result<()> {
     let line = release_line(&|name| std::env::var(name).ok())?;
     let commit = build::source_commit(&repo, &|name| std::env::var(name).ok())?;
     let macos = platform.starts_with("darwin-");
-    // macOS 11 is the first macOS on Apple silicon, the one macOS platform released.
-    let built = build::build(&repo, macos.then_some("11.0"), &commit)?;
+    let floor = if macos {
+        // macOS 11 is the first macOS on Apple silicon, the one macOS platform released.
+        build::Floor::MacOs("11.0")
+    } else {
+        // The oldest glibc the Linux release runs on.
+        build::Floor::Glibc(GLIBC_FLOOR)
+    };
+    let built = build::build(&repo, floor, &commit)?;
     build::check(&built, &version, &line, &commit)?;
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {}", out_dir.display(), e))?;
@@ -147,6 +158,15 @@ fn release(platform: &str, out_dir: &Path) -> Result<()> {
     }
     println!("{}", made?.display());
     Ok(())
+}
+
+/// Taken by every test that starts a process, so that they run one at a time: a program a test
+/// writes and then runs is busy (ETXTBSY) while a process another test starts, forked between
+/// the write's open and its close, still holds the file open.
+#[cfg(test)]
+fn processes() -> std::sync::MutexGuard<'static, ()> {
+    static PROCESSES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    PROCESSES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Building the programs, and checking what was built before it is archived.
 
 use crate::layout::PROGRAMS;
-use crate::{source_commit, Result};
+use crate::{glibc, source_commit, Result};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,11 +14,20 @@ const PACKAGES: [&str; 4] = [
     "strip-ansi-escapes",
 ];
 
-/// What a build produced, and the paths of the machine it was built on, which no program may
-/// carry.
+/// The oldest system the programs are built to run on.
+pub enum Floor {
+    /// macOS: the deployment target, as `11.0`.
+    MacOs(&'static str),
+    /// Linux: the glibc, as `2.34`, which zig compiles and links the programs for.
+    Glibc(&'static str),
+}
+
+/// What a build produced, the paths of the machine it was built on, which no program may carry,
+/// and on Linux the glibc no program may need a newer version of.
 pub struct Built {
     pub programs: Vec<(&'static str, PathBuf)>,
     pub machine_paths: Vec<PathBuf>,
+    pub glibc: Option<glibc::Release>,
 }
 
 fn run(cmd: &mut Command) -> Result<Vec<u8>> {
@@ -79,7 +88,7 @@ fn remaps(pairs: &[(PathBuf, &str)]) -> String {
 }
 
 /// The target rustc builds for when given none: this machine's, which the programs are built for.
-fn rustc_host() -> Result<String> {
+pub(crate) fn rustc_host() -> Result<String> {
     let out = run(Command::new("rustc").arg("-vV"))?;
     String::from_utf8_lossy(&out)
         .lines()
@@ -88,41 +97,6 @@ fn rustc_host() -> Result<String> {
         .ok_or_else(|| "rustc -vV names no host".to_owned())
 }
 
-/// The flags that link the programs for `target`, with the toolchain at `sysroot`. A Linux build
-/// links with the rust-lld that toolchain ships, through cc as rustc links when it picks rust-lld
-/// itself. rustc picks it for x86_64 Linux and not for arm64 Linux, where it links with GNU ld,
-/// and the two linkers differ in what the programs then need of glibc: std references
-/// `pidfd_spawnp` and `pidfd_getpid` (glibc 2.39) weakly, and runs without them where glibc has
-/// none. rust-lld makes a version needed only by weak references a weak need, which an older
-/// glibc's loader passes over; GNU ld makes it a hard need, and that loader refuses to start the
-/// program.
-fn link_flags(target: &str, sysroot: &Path) -> Result<Vec<String>> {
-    if !target.ends_with("-linux-gnu") {
-        return Ok(Vec::new());
-    }
-    // Where rustc looks for its own linker: among the host's tools, and `target` is the host.
-    let gcc_ld = sysroot
-        .join("lib")
-        .join("rustlib")
-        .join(target)
-        .join("bin")
-        .join("gcc-ld");
-    let lld = gcc_ld.join("ld.lld");
-    if !lld.is_file() {
-        return Err(format!(
-            "{} is not there: a Linux release links with the rust-lld its toolchain ships, and the toolchain at {} ships none",
-            lld.display(),
-            sysroot.display()
-        ));
-    }
-    Ok(vec![
-        "-Clink-arg=-fuse-ld=lld".to_owned(),
-        format!("-Clink-arg=-B{}", gcc_ld.display()),
-    ])
-}
-
-/// Builds the programs for this machine's platform, given the release line in the
-/// environment, which the build bakes into `wsb-wezterm`.
 /// Runs git in `repo` with the environment's repository variables removed, which a hook sets
 /// and which would point git elsewhere; its output, trimmed.
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
@@ -180,8 +154,11 @@ pub fn source_commit(repo: &Path, get: &dyn Fn(&str) -> Option<String>) -> Resul
     }
 }
 
-/// Builds the programs, given `commit`, which `wsb-wezterm` names.
-pub fn build(repo: &Path, macos_deployment_target: Option<&str>, commit: &str) -> Result<Built> {
+/// Builds the programs for this machine's platform and `floor`, given the release line in the
+/// environment, which the build bakes into `wsb-wezterm`, and `commit`, which it names. On Linux
+/// zig, found on PATH, compiles the C and C++ and links the programs for the glibc of the floor
+/// (the `glibc` module says why).
+pub fn build(repo: &Path, floor: Floor, commit: &str) -> Result<Built> {
     let meta: serde_json::Value = serde_json::from_slice(&run(Command::new("cargo")
         .current_dir(repo)
         .args(["metadata", "--format-version", "1", "--locked"]))?)
@@ -194,7 +171,7 @@ pub fn build(repo: &Path, macos_deployment_target: Option<&str>, commit: &str) -
     let sysroot = PathBuf::from(
         String::from_utf8_lossy(&run(Command::new("rustc").args(["--print", "sysroot"]))?).trim(),
     );
-    let link = link_flags(&rustc_host()?, &sysroot)?;
+    let host = rustc_host()?;
     let mut pairs: Vec<(PathBuf, &str)> = Vec::new();
     if let Some(home) = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -205,17 +182,36 @@ pub fn build(repo: &Path, macos_deployment_target: Option<&str>, commit: &str) -
     if let Some(home) = cargo_home(&meta) {
         pairs.push((home, "/cargo"));
     }
+    let zig = match floor {
+        Floor::Glibc(release) => {
+            let release = glibc::Release::parse(release)
+                .ok_or_else(|| format!("{:?} is not a glibc release", release))?;
+            let target = glibc::zig_target(&host, &release)?;
+            let zig = glibc::Zig::prepare(
+                &glibc::find_zig(&std::env::var_os("PATH").unwrap_or_default())?,
+                &target,
+                &target_dir.join("wezterm-dist").join(&target),
+            )?;
+            eprintln!(
+                "wsb-wezterm-dist: compiling and linking with zig {} ({}) for {}",
+                zig.version()?,
+                zig.home.display(),
+                target
+            );
+            pairs.push((zig.home.clone(), "/zig"));
+            Some((zig, release))
+        }
+        Floor::MacOs(_) => None,
+    };
     pairs.extend([
         (repo.to_path_buf(), "/wsb-wezterm"),
         (target_dir, "/build"),
         (sysroot, "/rustc"),
     ]);
 
-    let rustflags: Vec<String> = std::iter::once(remaps(&pairs)).chain(link).collect();
-
     let mut cmd = Command::new("cargo");
     cmd.current_dir(repo)
-        .env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}"))
+        .env("CARGO_ENCODED_RUSTFLAGS", remaps(&pairs))
         .env(source_commit::SOURCE_COMMIT, commit)
         .args([
             "build",
@@ -226,8 +222,22 @@ pub fn build(repo: &Path, macos_deployment_target: Option<&str>, commit: &str) -
     for package in PACKAGES {
         cmd.args(["-p", package]);
     }
-    if let Some(floor) = macos_deployment_target {
-        cmd.env("MACOSX_DEPLOYMENT_TARGET", floor);
+    if zig.is_some() {
+        // OpenSSL, which a build from source on Linux takes from the system, is built from its
+        // source too and linked statically: the system's OpenSSL headers sit among its glibc's,
+        // which zig must not be shown, and its libssl is of the system's own version, which a
+        // release cannot know.
+        cmd.args(["--features", "openssl/vendored"]);
+    }
+    if let Floor::MacOs(target) = floor {
+        cmd.env("MACOSX_DEPLOYMENT_TARGET", target);
+    }
+    if let Some((zig, _)) = &zig {
+        zig.apply(
+            &mut cmd,
+            &host,
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )?;
     }
     let shown = format!("{:?}", cmd);
     let mut child = cmd
@@ -261,6 +271,7 @@ pub fn build(repo: &Path, macos_deployment_target: Option<&str>, commit: &str) -
     Ok(Built {
         programs,
         machine_paths: pairs.into_iter().map(|(from, _)| from).collect(),
+        glibc: zig.map(|(_, release)| release),
     })
 }
 
@@ -298,7 +309,8 @@ pub fn expected_build_info(version: &str, commit: &str, line: &str) -> serde_jso
     })
 }
 
-/// Holds the programs to what a release is: none carries the build machine's paths, and
+/// Holds the programs to what a release is: none carries the build machine's paths, on Linux
+/// none needs a glibc newer than the floor it was built for, and
 /// `wsb-wezterm`, which upgrades the set, carries the release line it was given, says it is
 /// this version, and says in `--build-info` that it is this version built from `commit` on
 /// that line.
@@ -313,6 +325,9 @@ pub fn check(built: &Built, version: &str, line: &str, commit: &str) -> Result<(
                 path.display(),
                 found.display()
             ));
+        }
+        if let Some(floor) = &built.glibc {
+            glibc::check(name, path, floor)?;
         }
         if *name == "wsb-wezterm" {
             if !bytes.windows(line.len()).any(|w| w == line.as_bytes()) {
@@ -462,6 +477,7 @@ mod tests {
         Built {
             programs: vec![("wsb-wezterm", program)],
             machine_paths: vec![],
+            glibc: None,
         }
     }
 
@@ -469,11 +485,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn wsb_wezterm_is_held_to_its_line_its_version_and_its_commit() {
+        let _processes = crate::processes();
         let dir = tempfile::tempdir().unwrap();
         let line = "https://r.example release prod a,b,c d,e,f";
         let info = expected_build_info("1.2.3", COMMIT, line).to_string();
         let built = stand_in(dir.path(), line, "wsb-wezterm 1.2.3", &info);
-        assert!(check(&built, "1.2.3", line, COMMIT).is_ok());
+        check(&built, "1.2.3", line, COMMIT).unwrap();
         assert!(check(&built, "1.2.4", line, COMMIT)
             .unwrap_err()
             .contains("says \"wsb-wezterm 1.2.3\""));
@@ -550,6 +567,7 @@ mod tests {
     /// a commit of another shape, or a commit the checkout is not.
     #[test]
     fn a_release_is_built_from_exactly_a_commit() {
+        let _processes = crate::processes();
         let plain = tempfile::tempdir().unwrap();
         assert_eq!(
             source_commit(plain.path(), &|_| Some(COMMIT.to_string())).unwrap(),
@@ -588,208 +606,5 @@ mod tests {
             "{}",
             error
         );
-    }
-
-    /// The program `name` on `PATH`, which a test needs for `why`. Its absence fails the test,
-    /// naming the program: a test that needs one never passes or skips without it.
-    #[cfg(target_os = "linux")]
-    fn needed(name: &str, why: &str) -> PathBuf {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|candidate| candidate.is_file())
-            .unwrap_or_else(|| {
-                panic!(
-                    "this test needs `{}` on PATH, {}, and PATH ({}) holds none",
-                    name,
-                    why,
-                    PathBuf::from(&path).display()
-                )
-            })
-    }
-
-    /// The version needs of the ELF program at `path`, as `readelf` reads them: each version of a
-    /// library the program needs, and whether that need is weak.
-    #[cfg(target_os = "linux")]
-    fn version_needs(readelf: &Path, path: &Path) -> Vec<(String, String, bool)> {
-        let out = run(Command::new(readelf)
-            .args(["--version-info", "--wide"])
-            .arg(path))
-        .unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let section = text
-            .split("Version needs section")
-            .nth(1)
-            .unwrap_or_else(|| panic!("{} has no version needs:\n{}", path.display(), text));
-        let mut file = String::new();
-        let mut needs = Vec::new();
-        for line in section.lines().skip(1) {
-            if line.trim().is_empty() {
-                break;
-            }
-            let field = |name: &str| {
-                line.split(name)
-                    .nth(1)
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .map(str::to_owned)
-            };
-            if let Some(f) = field("File: ") {
-                file = f;
-            } else if let (Some(name), Some(flags)) = (field("Name: "), field("Flags: ")) {
-                needs.push((
-                    file.clone(),
-                    name,
-                    flags.split('|').any(|f| f.trim() == "WEAK"),
-                ));
-            }
-        }
-        needs
-    }
-
-    /// A Linux release's programs need a library's newer symbol version weakly where it references
-    /// it weakly, and start on an older copy of the library without it, linked as rustc links on
-    /// an arm64 build machine.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_linux_release_needs_weakly_referenced_symbol_versions_weakly() {
-        let cc = needed(
-            "cc",
-            "to build a library with two symbol versions and an object that references them",
-        );
-        let readelf = needed(
-            "readelf",
-            "to read which symbol versions the probe needs, and how",
-        );
-        let host = rustc_host().unwrap();
-        let sysroot = PathBuf::from(
-            String::from_utf8_lossy(
-                &run(Command::new("rustc").args(["--print", "sysroot"])).unwrap(),
-            )
-            .trim(),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let write = |name: &str, text: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            path
-        };
-
-        // std references glibc's pidfd_spawnp and pidfd_getpid (2.39) weakly, newer than the glibc
-        // a release starts on. A library of the test's own stands for glibc, so the test holds on
-        // any machine whatever its glibc: the newer copy defines probe_old at PROBE_1 and probe_new
-        // at PROBE_2, the older copy probe_old alone, as an older glibc lacks 2.39's symbols.
-        let library = |name: &str, source: &str, script: &str| {
-            let folder = dir.path().join(name);
-            std::fs::create_dir(&folder).unwrap();
-            let source = write(&format!("{}.c", name), source);
-            let script = write(&format!("{}.map", name), script);
-            run(Command::new(&cc)
-                .args(["-shared", "-fPIC", "-Wl,-soname,libprobe.so", "-o"])
-                .arg(folder.join("libprobe.so"))
-                .arg(&source)
-                .arg(format!("-Wl,--version-script={}", script.display())))
-            .unwrap();
-            folder
-        };
-        let newer = library(
-            "newer",
-            "int probe_old(void) { return 1; }\nint probe_new(void) { return 2; }\n",
-            "PROBE_1 { global: probe_old; local: *; };\nPROBE_2 { global: probe_new; } PROBE_1;\n",
-        );
-        let older = library(
-            "older",
-            "int probe_old(void) { return 1; }\n",
-            "PROBE_1 { global: probe_old; local: *; };\n",
-        );
-        // As std references glibc: one symbol outright, the newer one weakly, used only when there.
-        let caller = write(
-            "caller.c",
-            "extern int probe_old(void);\nextern int probe_new(void) __attribute__((weak));\n\
-             int probe_call(void) { return probe_old() * 10 + (probe_new ? probe_new() : 0); }\n",
-        );
-        let object = dir.path().join("caller.o");
-        run(Command::new(&cc)
-            .args(["-c", "-fPIC", "-o"])
-            .arg(&object)
-            .arg(&caller))
-        .unwrap();
-
-        let source = write(
-            "probe.rs",
-            "extern \"C\" {\n    fn probe_call() -> i32;\n}\n\
-             fn main() {\n    println!(\"{}\", unsafe { probe_call() });\n}\n",
-        );
-        let probe = dir.path().join("probe");
-        let mut rustc = Command::new("rustc");
-        rustc
-            .args(["--edition", "2021", "-O"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&probe);
-        // How rustc links an arm64 Linux program unless told otherwise, on any machine: through cc
-        // and GNU ld. rustc for x86_64 Linux links with rust-lld by default.
-        rustc.args(["-C", "linker-features=-lld"]);
-        rustc.args(link_flags(&host, &sysroot).unwrap());
-        rustc
-            .arg(format!("-Clink-arg={}", object.display()))
-            .arg(format!("-Clink-arg=-L{}", newer.display()))
-            .arg("-Clink-arg=-lprobe");
-        run(&mut rustc).unwrap();
-
-        let needs = version_needs(&readelf, &probe);
-        let need = |version: &str| {
-            needs
-                .iter()
-                .find(|(file, name, _)| file == "libprobe.so" && name == version)
-                .unwrap_or_else(|| {
-                    panic!("the probe needs no {} of libprobe.so: {:?}", version, needs)
-                })
-        };
-        assert!(
-            !need("PROBE_1").2,
-            "the probe needs PROBE_1, which it references outright, only weakly: {:?}",
-            needs
-        );
-        assert!(
-            need("PROBE_2").2,
-            "the probe needs PROBE_2 outright, which an older library refuses to start, though it references that version weakly alone: {:?}",
-            needs
-        );
-
-        let started = |library: &Path| {
-            let out = Command::new(&probe)
-                .env("LD_LIBRARY_PATH", library)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "the probe did not start with {}: {}\n{}",
-                library.display(),
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8(out.stdout).unwrap()
-        };
-        assert_eq!(
-            started(&newer),
-            "12\n",
-            "with the newer library, the probe calls the newer symbol"
-        );
-        assert_eq!(
-            started(&older),
-            "10\n",
-            "with the older library, the probe starts and finds the newer symbol absent"
-        );
-
-        let bare = dir.path().join("sysroot");
-        let lld = bare
-            .join("lib")
-            .join("rustlib")
-            .join(&host)
-            .join("bin")
-            .join("gcc-ld")
-            .join("ld.lld");
-        let e = link_flags(&host, &bare).unwrap_err();
-        assert!(e.contains(&lld.display().to_string()), "{}", e);
     }
 }
