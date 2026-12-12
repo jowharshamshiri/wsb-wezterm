@@ -42,27 +42,10 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// The version being released: the repository's version.txt, which a release build names
-/// itself by (wezterm-version's build script).
+/// The version being released: the repository's version.txt, which every program names itself by
+/// (wezterm-version's build script).
 pub fn version(repo: &Path) -> Result<String> {
-    let file = repo.join("version.txt");
-    let version = std::fs::read_to_string(&file)
-        .map_err(|e| format!("cannot read {}: {}", file.display(), e))?
-        .trim()
-        .to_owned();
-    let numbers: Vec<&str> = version.split('.').collect();
-    if numbers.len() != 3
-        || !numbers
-            .iter()
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return Err(format!(
-            "{} holds {:?}, not the <major>.<minor>.<patch> a release is published as",
-            file.display(),
-            version
-        ));
-    }
-    Ok(version)
+    crate::version_file::read(&repo.join("version.txt"))
 }
 
 /// Cargo's home, as the dependency graph reads crates from it.
@@ -310,11 +293,14 @@ pub fn expected_build_info(version: &str, commit: &str, line: &str) -> serde_jso
     })
 }
 
+/// The programs that answer `--version` with their name and the release's version.
+const NAMED_BY_VERSION: [&str; 3] = ["wsb-wezterm", "wsb-wezterm-gui", "wsb-wezterm-mux-server"];
+
 /// Holds the programs to what a release is: none carries the build machine's paths, on Linux
-/// none needs a glibc newer than the floor it was built for, and
-/// `wsb-wezterm`, which upgrades the set, carries the release line it was given, says it is
-/// this version, and says in `--build-info` that it is this version built from `commit` on
-/// that line.
+/// none needs a glibc newer than the floor it was built for, each of [`NAMED_BY_VERSION`] says
+/// it is this version, and `wsb-wezterm`, which upgrades the set, carries the release line it
+/// was given and says in `--build-info` that it is this version built from `commit` on that
+/// line.
 pub fn check(built: &Built, version: &str, line: &str, commit: &str) -> Result<()> {
     for (name, path) in &built.programs {
         let bytes =
@@ -330,21 +316,24 @@ pub fn check(built: &Built, version: &str, line: &str, commit: &str) -> Result<(
         if let Some(floor) = &built.glibc {
             glibc::check(name, path, floor)?;
         }
+        if NAMED_BY_VERSION.contains(name) {
+            let said = says(path, "--version")?;
+            if said != format!("{} {}", name, version) {
+                return Err(format!(
+                    "{} says {:?}, and the release is {} {}",
+                    path.display(),
+                    said,
+                    name,
+                    version
+                ));
+            }
+        }
         if *name == "wsb-wezterm" {
             if !bytes.windows(line.len()).any(|w| w == line.as_bytes()) {
                 return Err(format!(
                     "{} was built without the release line it was given ({})",
                     path.display(),
                     line
-                ));
-            }
-            let said = says(path, "--version")?;
-            if said != format!("wsb-wezterm {}", version) {
-                return Err(format!(
-                    "{} says {:?}, and the release is wsb-wezterm {}",
-                    path.display(),
-                    said,
-                    version
                 ));
             }
             let answered = says(path, "--build-info")?;
@@ -456,6 +445,12 @@ mod tests {
         assert!(version(dir.path())
             .unwrap_err()
             .contains("not the <major>.<minor>.<patch>"));
+        std::fs::write(dir.path().join("version.txt"), "1.51\n").unwrap();
+        assert!(version(dir.path())
+            .unwrap_err()
+            .contains("holds \"1.51\", not the <major>.<minor>.<patch>"));
+        std::fs::remove_file(dir.path().join("version.txt")).unwrap();
+        assert!(version(dir.path()).unwrap_err().contains("cannot read"));
     }
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -522,6 +517,34 @@ mod tests {
         assert!(check(&none, "1.2.3", line, COMMIT)
             .unwrap_err()
             .contains("--build-info"));
+    }
+
+    /// Each program that names a version is held to the release's: the GUI answering before it
+    /// knows its version is refused.
+    #[cfg(unix)]
+    #[test]
+    fn every_program_that_names_a_version_is_held_to_the_releases() {
+        use std::os::unix::fs::PermissionsExt;
+        let _processes = crate::processes();
+        let dir = tempfile::tempdir().unwrap();
+        let line = "https://r.example release prod a,b,c d,e,f";
+        let info = expected_build_info("1.2.3", COMMIT, line).to_string();
+        let mut built = stand_in(dir.path(), line, "wsb-wezterm 1.2.3", &info);
+        let gui = dir.path().join("wsb-wezterm-gui");
+        let says = |text: &str| {
+            std::fs::write(&gui, format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", text)).unwrap();
+            std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        built.programs.push(("wsb-wezterm-gui", gui.clone()));
+        says("wsb-wezterm-gui 1.2.3");
+        check(&built, "1.2.3", line, COMMIT).unwrap();
+        says("wsb-wezterm-gui someone forgot to call assign_version_info");
+        let error = check(&built, "1.2.3", line, COMMIT).unwrap_err();
+        assert!(
+            error.contains("the release is wsb-wezterm-gui 1.2.3"),
+            "{}",
+            error
+        );
     }
 
     #[test]

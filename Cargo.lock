@@ -7343,6 +7343,7 @@ dependencies = [
  "wezterm-ssh",
  "wezterm-term",
  "wezterm-toast-notification",
+ "wezterm-version",
  "wgpu",
  "winapi",
  "window",
@@ -7391,6 +7392,7 @@ dependencies = [
  "wezterm-gui-subcommands",
  "wezterm-mux-server-impl",
  "wezterm-term",
+ "wezterm-version",
  "windows-sys 0.61.2",
 ]
 
@@ -7570,9 +7572,6 @@ dependencies = [
 [[package]]
 name = "wezterm-version"
 version = "0.1.0"
-dependencies = [
- "git2",
-]
 
 [[package]]
 name = "wgpu"

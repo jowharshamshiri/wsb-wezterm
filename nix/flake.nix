@@ -62,12 +62,6 @@
         let
           pkgs = (forSys system).pkgs;
           wezterm = pkgs.callPackage ./package.nix {
-            flakeInfo = {
-              inherit (self) lastModifiedDate;
-              # note: we can't use `inherit` here because `rev` & `dirtyRev` may not be present.
-              rev = self.rev or null;
-              dirtyRev = self.dirtyRev or null;
-            };
             inputSubmodules = {
               inherit (inputs)
                 freetype2

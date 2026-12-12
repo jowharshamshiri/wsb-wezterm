@@ -20,6 +20,9 @@ mod release_line;
 #[allow(dead_code)]
 #[path = "../../wezterm-version/source_commit.rs"]
 mod source_commit;
+// The version every program names itself by, version.txt, which names a release.
+#[path = "../../wezterm-version/version_file.rs"]
+mod version_file;
 
 mod archive;
 mod build;

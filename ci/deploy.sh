@@ -9,7 +9,10 @@ set -e
 
 TARGET_DIR=${1:-target}
 
-TAG_NAME=${TAG_NAME:-$(git -c "core.abbrev=8" show -s "--format=%cd-%h" "--date=format:%Y%m%d-%H%M%S")}
+# The package is named TAG_NAME, or else by the version every program names
+# itself by, version.txt.
+TAG_NAME=${TAG_NAME:-$(tr -d '[:space:]' < version.txt)}
+test -n "$TAG_NAME" || { echo "version.txt names no version, and TAG_NAME is not set" >&2; exit 1; }
 
 HERE=$(pwd)
 
