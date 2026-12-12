@@ -165,6 +165,15 @@ pub fn check(name: &str, path: &Path, floor: &Release) -> Result<()> {
 
 /// zig, set up to compile and link for one glibc: the programs the build runs as its C and C++
 /// compilers and its linker.
+///
+/// They, zig's cache and the copies of the machine's headers ([`SystemHeaders`]) are made in a
+/// temporary folder of their own, outside the build folder, which is removed when this is
+/// dropped. Both hold symbolic links: the copies are made of links, and zig keeps, beside each
+/// library it links with lld and caches (the stand-ins of glibc's libraries), a link named
+/// `lld.id` whose target is the digest of that link (`std.Build.Cache.writeSmallFile`). A build
+/// folder holds no link ([`crate::build::links`]): it is kept from one build to the next, in a
+/// cache a release machine is given and hands back, which takes no link. zig builds its
+/// stand-ins and libc++ again for each release.
 pub struct Zig {
     /// The folder zig is in, which holds its headers and libraries.
     pub home: PathBuf,
@@ -173,6 +182,8 @@ pub struct Zig {
     pub bin: PathBuf,
     /// Where zig keeps what it builds for itself (the stand-in libraries, libc++).
     pub cache: PathBuf,
+    /// The temporary folder `bin`, `cache` and the header copies are in, removed with this.
+    folder: tempfile::TempDir,
 }
 
 /// The names of the C compiler, the C++ compiler and the linker zig is run as. The build is given
@@ -410,10 +421,11 @@ struct SystemHeaders {
 }
 
 impl SystemHeaders {
-    /// Makes the copies in `dir`, of the headers in `system`, for zig at `zig` compiling for
-    /// `target`. A header or folder of headers whose name zig's own folders hold, for C or C++
-    /// (`stdlib.h`, `sys`, `bits`, `linux`), is glibc's, the kernel's or the compiler's, and is
-    /// left out, as is the target's folder in `system`, which is copied in its own right.
+    /// Makes the copies in `dir`, a folder not there yet, of the headers in `system`, for zig at
+    /// `zig` compiling for `target`. A header or folder of headers whose name zig's own folders
+    /// hold, for C or C++ (`stdlib.h`, `sys`, `bits`, `linux`), is glibc's, the kernel's or the
+    /// compiler's, and is left out, as is the target's folder in `system`, which is copied in its
+    /// own right.
     fn mirror(
         zig: &Path,
         target: &ZigTarget,
@@ -435,11 +447,6 @@ impl SystemHeaders {
                     carried.insert(entry.file_name());
                 }
             }
-        }
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot remove {}: {}", dir.display(), e)),
         }
         let own = system.join(&target.base);
         let copies = [
@@ -479,7 +486,8 @@ impl SystemHeaders {
 }
 
 impl Zig {
-    /// Writes the compilers and the linker into `dir`'s `bin`, for the zig at `zig` and the zig
+    /// Writes the compilers and the linker into the `bin` of a temporary folder of their own, in
+    /// the system's folder for temporary files (`TMPDIR`), for the zig at `zig` and the zig
     /// target `target`, with `system` the machine's header folder. The linker's name is one
     /// rustc infers no linker flavor from, so it calls it as it calls cc. Each drops the target
     /// its caller names (cc-rs names Rust's, `--target=x86_64-unknown-linux-gnu`), which would
@@ -493,7 +501,7 @@ impl Zig {
     /// without naming its kind after `-Bdynamic`, which to GNU ld means a shared library or else
     /// a static one (a crate's `-lssl` finds the static OpenSSL built from source that way), and
     /// to zig a shared library alone; `-search_paths_first` is zig's GNU `-Bdynamic`.
-    pub fn prepare(zig: &Path, target: &ZigTarget, system: &Path, dir: &Path) -> Result<Zig> {
+    pub fn prepare(zig: &Path, target: &ZigTarget, system: &Path) -> Result<Zig> {
         let home = zig
             .canonicalize()
             .map_err(|e| format!("cannot resolve {}: {}", zig.display(), e))?
@@ -501,6 +509,18 @@ impl Zig {
             .ok_or_else(|| format!("{} is in no folder", zig.display()))?
             .to_path_buf();
         let zig = home.join("zig");
+        let folder = tempfile::Builder::new()
+            .prefix("wsb-wezterm-dist-zig-")
+            .tempdir()
+            .map_err(|e| {
+                format!(
+                    "cannot make a temporary folder in {} for zig's compilers, cache and \
+                     header copies: {}",
+                    std::env::temp_dir().display(),
+                    e
+                )
+            })?;
+        let dir = folder.path();
         let cache = dir.join("cache");
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin)
@@ -523,7 +543,18 @@ impl Zig {
             LINKER,
             wrapper(&zig, LINKER, "cc", target, &headers, linking),
         )?;
-        Ok(Zig { cache, bin, home })
+        Ok(Zig {
+            cache,
+            bin,
+            home,
+            folder,
+        })
+    }
+
+    /// The temporary folder the compilers, zig's cache and the header copies are in, which no
+    /// program may carry the path of: it is gone once the build ends.
+    pub fn folder(&self) -> &Path {
+        self.folder.path()
     }
 
     /// Has `cmd`, a cargo build for the Rust target `host` run with `path` as its PATH, compile
@@ -770,8 +801,7 @@ Version needs section '.gnu.version_r' contains 2 entries:
     #[test]
     fn the_build_finds_the_compilers_and_the_linker_by_name_on_its_path() {
         let _processes = crate::processes();
-        let dir = tempfile::tempdir().unwrap();
-        let zig = prepared(dir.path());
+        let zig = prepared();
         let mut cmd = Command::new("cargo");
         zig.apply(
             &mut cmd,
@@ -811,16 +841,16 @@ Version needs section '.gnu.version_r' contains 2 entries:
         }
     }
 
-    /// zig, set up in a fresh folder for this machine's Rust target and glibc 2.34.
+    /// zig, set up for this machine's Rust target and glibc 2.34.
     #[cfg(target_os = "linux")]
-    fn prepared(dir: &Path) -> Zig {
-        prepared_with(dir, Path::new(SYSTEM_HEADERS))
+    fn prepared() -> Zig {
+        prepared_with(Path::new(SYSTEM_HEADERS))
     }
 
-    /// zig, set up in a fresh folder for this machine's Rust target and glibc 2.34, with
-    /// `system` the machine's header folder.
+    /// zig, set up for this machine's Rust target and glibc 2.34, with `system` the machine's
+    /// header folder.
     #[cfg(target_os = "linux")]
-    fn prepared_with(dir: &Path, system: &Path) -> Zig {
+    fn prepared_with(system: &Path) -> Zig {
         needed(
             "zig",
             "which compiles and links a Linux release for its glibc floor",
@@ -832,7 +862,6 @@ Version needs section '.gnu.version_r' contains 2 entries:
             &find_zig(&path).unwrap(),
             &zig_target(&host, &floor).unwrap(),
             system,
-            &dir.join("zig"),
         )
         .unwrap()
     }
@@ -865,8 +894,7 @@ Version needs section '.gnu.version_r' contains 2 entries:
     #[test]
     fn the_compilers_answer_questions_about_themselves_with_a_target_zig_accepts() {
         let _processes = crate::processes();
-        let dir = tempfile::tempdir().unwrap();
-        let zig = prepared(dir.path());
+        let zig = prepared();
         for program in [CC, CXX, LINKER] {
             for question in [
                 &["--version"][..],
@@ -925,7 +953,7 @@ Version needs section '.gnu.version_r' contains 2 entries:
             system.display()
         );
         let dir = tempfile::tempdir().unwrap();
-        let zig = prepared(dir.path());
+        let zig = prepared();
         let source = dir.path().join("floor.c");
         std::fs::write(
             &source,
@@ -987,7 +1015,7 @@ Version needs section '.gnu.version_r' contains 2 entries:
              static inline long widget(void) { return strtol(\"7\", 0, 10) + WIDGET_ARCH; }\n",
         );
         write(own.join("widgetconf.h"), "#define WIDGET_ARCH 1\n");
-        let zig = prepared_with(dir.path(), &system);
+        let zig = prepared_with(&system);
 
         let source = |name: &str, text: &str| {
             let path = dir.path().join(name);
@@ -1057,6 +1085,60 @@ Version needs section '.gnu.version_r' contains 2 entries:
         assert!(ok, "{}{}", out, err);
     }
 
+    /// What zig makes as a release is built leaves no symbolic link in the build folder, and
+    /// nothing once the build ends. zig's folder holds links while it is used: the copies of the
+    /// machine's headers, and the `lld.id` zig keeps beside each stand-in glibc library it links;
+    /// it is outside the build folder, and removed when zig is dropped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zig_leaves_no_symbolic_link_in_the_build_folder_or_after_the_build() {
+        let _processes = crate::processes();
+        let dir = tempfile::tempdir().unwrap();
+        let system = dir.path().join("usr-include");
+        std::fs::create_dir_all(system.join("widget")).unwrap();
+        std::fs::write(system.join("widget").join("widget.h"), "#define WIDGET 7\n").unwrap();
+        let build = dir.path().join("build");
+        std::fs::create_dir(&build).unwrap();
+        let source = build.join("main.c");
+        std::fs::write(
+            &source,
+            "#include <stdlib.h>\n#include <widget/widget.h>\n\
+             int main(void) { return abs(WIDGET) - 7; }\n",
+        )
+        .unwrap();
+        let program = build.join("main");
+        let zig = prepared_with(&system);
+        let folder = zig.folder().to_path_buf();
+        // As cargo runs the linker: by name, on PATH, with zig's cache in the environment.
+        let mut cmd = Command::new(LINKER);
+        zig.apply(
+            &mut cmd,
+            "x86_64-unknown-linux-gnu",
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )
+        .unwrap();
+        run(cmd
+            .arg("--target=x86_64-unknown-linux-gnu")
+            .arg("-I")
+            .arg(&system)
+            .arg("-o")
+            .arg(&program)
+            .arg(&source));
+        run(&mut Command::new(&program));
+
+        let made = crate::build::links(&folder).unwrap();
+        let named = |name: &str| made.iter().any(|link| link.file_name().unwrap() == name);
+        assert!(
+            named("widget") && named("lld.id"),
+            "zig's folder holds no copy of the header folder or no lld.id: {:?}",
+            made
+        );
+        assert!(!folder.starts_with(&build) && !build.starts_with(&folder));
+        assert_eq!(crate::build::links(&build).unwrap(), Vec::<PathBuf>::new());
+        drop(zig);
+        assert!(!folder.exists(), "{} is left", folder.display());
+    }
+
     #[test]
     fn the_folders_a_compiler_searches_are_read_from_its_account() {
         let text = "\
@@ -1095,7 +1177,7 @@ End of search list.\n";
         needed("readelf", "to read which versions the program needs");
         let floor = Release::parse("2.34").unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let zig = prepared(dir.path());
+        let zig = prepared();
         let write = |name: &str, text: &str| {
             let path = dir.path().join(name);
             std::fs::write(&path, text).unwrap();

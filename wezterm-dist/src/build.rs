@@ -140,7 +140,8 @@ pub fn source_commit(repo: &Path, get: &dyn Fn(&str) -> Option<String>) -> Resul
 /// Builds the programs for this machine's platform and `floor`, given the release line in the
 /// environment, which the build bakes into `wsb-wezterm`, and `commit`, which it names. On Linux
 /// zig, found on PATH, compiles the C and C++ and links the programs for the glibc of the floor
-/// (the `glibc` module says why).
+/// (the `glibc` module says why). A build that leaves a symbolic link in cargo's build folder
+/// fails, naming the links.
 pub fn build(repo: &Path, floor: Floor, commit: &str) -> Result<Built> {
     let meta: serde_json::Value = serde_json::from_slice(&run(Command::new("cargo")
         .current_dir(repo)
@@ -174,7 +175,6 @@ pub fn build(repo: &Path, floor: Floor, commit: &str) -> Result<Built> {
                 &glibc::find_zig(&std::env::var_os("PATH").unwrap_or_default())?,
                 &target,
                 Path::new(glibc::SYSTEM_HEADERS),
-                &target_dir.join("wezterm-dist").join(target.to_string()),
             )?;
             eprintln!(
                 "wsb-wezterm-dist: compiling and linking with zig {} ({}) for {}",
@@ -189,7 +189,7 @@ pub fn build(repo: &Path, floor: Floor, commit: &str) -> Result<Built> {
     };
     pairs.extend([
         (repo.to_path_buf(), "/wsb-wezterm"),
-        (target_dir, "/build"),
+        (target_dir.clone(), "/build"),
         (sysroot, "/rustc"),
     ]);
 
@@ -252,11 +252,66 @@ pub fn build(repo: &Path, floor: Floor, commit: &str) -> Result<Built> {
             ));
         }
     }
+    no_links(&target_dir)?;
+    let mut machine_paths: Vec<PathBuf> = pairs.into_iter().map(|(from, _)| from).collect();
+    // Not remapped, as a path that changes from one build to the next would have cargo build
+    // everything again: no program names it.
+    machine_paths.extend(zig.as_ref().map(|(zig, _)| zig.folder().to_path_buf()));
     Ok(Built {
         programs,
-        machine_paths: pairs.into_iter().map(|(from, _)| from).collect(),
+        machine_paths,
         glibc: zig.map(|(_, release)| release),
     })
+}
+
+/// The symbolic links in `folder` and in every folder in it, sorted, never following one.
+pub fn links(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        let entries =
+            std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {}", dir.display(), e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("cannot read {}: {}", dir.display(), e))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("cannot read {}: {}", entry.path().display(), e))?;
+            if kind.is_symlink() {
+                found.push(entry.path());
+            } else if kind.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Refuses a build folder that holds a symbolic link, naming the links: a build folder is kept
+/// from one build to the next, in a cache a release machine is given and hands back, which takes
+/// no link.
+fn no_links(folder: &Path) -> Result<()> {
+    let found = links(folder)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<String> = found
+        .iter()
+        .take(10)
+        .map(|link| link.display().to_string())
+        .collect();
+    Err(format!(
+        "the build left {} symbolic link(s) in its build folder {}, which is kept for the next \
+         build in a cache that takes no link: {}{}",
+        found.len(),
+        folder.display(),
+        shown.join(", "),
+        if found.len() > shown.len() {
+            ", …"
+        } else {
+            ""
+        }
+    ))
 }
 
 /// The program a line of cargo's messages says was built, if it is one of [`PROGRAMS`].
@@ -434,6 +489,43 @@ mod tests {
             Some(&paths[0])
         );
         assert_eq!(carried(b"x /wsb-wezterm/src/lib.rs", &paths), None);
+    }
+
+    /// A build folder holding a symbolic link, at any depth, to a file, to a folder or to
+    /// nothing, is refused, naming each; a link to a folder is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_folder_holding_a_symbolic_link_is_refused_naming_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("target");
+        let deep = folder.join("release").join("build").join("out");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("lib.a"), "").unwrap();
+        no_links(&folder).unwrap();
+
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("hidden.h"), "").unwrap();
+        std::os::unix::fs::symlink(outside.join("hidden.h"), outside.join("inner")).unwrap();
+        let to_file = deep.join("lib.so");
+        let to_folder = folder.join("release").join("include");
+        let to_nothing = folder.join("lld.id");
+        std::os::unix::fs::symlink(deep.join("lib.a"), &to_file).unwrap();
+        std::os::unix::fs::symlink(&outside, &to_folder).unwrap();
+        std::os::unix::fs::symlink("6f1ed002ab5595859014ebf0951522d9", &to_nothing).unwrap();
+        let mut expected = vec![to_file, to_folder, to_nothing];
+        expected.sort();
+        assert_eq!(links(&folder).unwrap(), expected);
+        let e = no_links(&folder).unwrap_err();
+        assert!(
+            e.contains("left 3 symbolic link(s)")
+                && e.contains(&folder.display().to_string())
+                && expected
+                    .iter()
+                    .all(|link| e.contains(&link.display().to_string())),
+            "{}",
+            e
+        );
     }
 
     #[test]
