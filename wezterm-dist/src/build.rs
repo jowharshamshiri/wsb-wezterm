@@ -190,7 +190,8 @@ pub fn build(repo: &Path, floor: Floor, commit: &str) -> Result<Built> {
             let zig = glibc::Zig::prepare(
                 &glibc::find_zig(&std::env::var_os("PATH").unwrap_or_default())?,
                 &target,
-                &target_dir.join("wezterm-dist").join(&target),
+                Path::new(glibc::SYSTEM_HEADERS),
+                &target_dir.join("wezterm-dist").join(target.to_string()),
             )?;
             eprintln!(
                 "wsb-wezterm-dist: compiling and linking with zig {} ({}) for {}",

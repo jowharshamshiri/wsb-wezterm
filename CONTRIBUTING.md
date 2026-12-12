@@ -215,18 +215,29 @@ statically. OpenSSL, which a build from source on Linux takes from the system, i
 source and linked statically, as on macOS (`--features openssl/vendored`), so a release needs no
 libssl of the machine's. It takes the `zig` on `PATH`, and stops, naming `PATH`, when there is none.
 The system's other libraries (X11, xcb, xkbcommon, Wayland, fontconfig, zlib) are linked by name as
-the building machine has them, and are the running machine's own. Before archiving, it reads each
-program's version needs with `readelf` and stops, naming each one, if a program needs a glibc
-version newer than 2.34, or one that names no glibc release, unless the need is weak, which the
-dynamic loader passes over.
+the building machine has them, and are the running machine's own. Their headers sit in
+`/usr/include` among the machine's own glibc's: a build script names that folder when pkg-config says
+a library's headers are there, and the compilers then search it, and its target's folder
+(`/usr/include/x86_64-linux-gnu`), after glibc 2.34's headers and less every header of a name zig's
+own folders hold, so C is compiled against glibc 2.34's headers alone whatever glibc the building
+machine has. zig hands a call that compiles nothing, such as the `--version` cc-rs asks, to clang as
+it is, and clang takes no glibc in a target: such a call is run for `x86_64-linux-gnu`, and one
+asking where a toolchain's files are (`-print-file-name`) is refused, as clang would answer it about
+the building machine's own. Before archiving, it reads each program's version needs with `readelf`
+and stops, naming each one, if a program needs a glibc version newer than 2.34, or one that names
+no glibc release, unless the need is weak, which the dynamic loader passes over.
 
 wsb-wezterm-dist's tests check this on any Linux machine, whatever its glibc: they compile C as C23
 with `_GNU_SOURCE`, C++, and Rust calling functions whose newest versions are newer than 2.34
 (`hypot`, `cfgetispeed`, `atan2f`, `coshf`), and a library there is only a static archive of, named
 without its kind as a build script names the OpenSSL built from source, link them as a release is
-linked, and check that the program needs no glibc newer than 2.34 and runs; and that the check names
-a program's need of a newer version of a stand-in glibc. They need `zig`, `cc` and `readelf` on
-`PATH`, and fail naming the one they do not find.
+linked, and check that the program needs no glibc newer than 2.34 and runs; that the check names
+a program's need of a newer version of a stand-in glibc; that C naming `/usr/include` compiles
+against glibc 2.34's headers, and C and C++ naming a stand-in for it, holding a library's headers
+and C library headers that stop a compile reaching them, find the library's and none of the
+others; and that the compilers answer `--version`, `-dumpmachine` and the other questions about
+themselves. They need `zig`, `cc` and `readelf` on `PATH`, and `stdlib.h` in `/usr/include`, and
+fail naming the one they do not find.
 
 A build given no release line, `cargo build` included, is a build from source:
 `wsb-wezterm upgrade` says it has no release line to follow.
