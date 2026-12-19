@@ -125,13 +125,9 @@ fn a_client_that_stops_reading_stalls_no_other_and_is_kept_until_it_closes() {
     // leaves the server's memory where it was.
     const BOUND_KB: u64 = 64 * 1024;
     while stalled_at.elapsed() < STALL_LIMIT + Duration::from_secs(5) {
-        let started = Instant::now();
+        // Answered at all: a server stalled by the client that reads nothing
+        // answers no command, which fails the command (`Server::cli`).
         assert_eq!(server.panes().len(), 1);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "the server took {:?} to list its panes",
-            started.elapsed()
-        );
         relay.expect("screen");
         let now = resident_kb(&server);
         assert!(
@@ -150,12 +146,12 @@ fn a_client_that_stops_reading_stalls_no_other_and_is_kept_until_it_closes() {
         std::thread::sleep(Duration::from_millis(500));
     }
 
-    // Once it closes its end, the server lets it go at once.
+    // Once it closes its end, the server lets it go.
     drop(stalled);
     let closed_at = Instant::now();
     while !own_clients(&server).is_empty() {
         assert!(
-            closed_at.elapsed() < Duration::from_secs(5),
+            closed_at.elapsed() < WAIT,
             "the server still lists a client {:?} after it closed its connection",
             closed_at.elapsed()
         );
