@@ -28,6 +28,7 @@ use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawSocket, AsSocket, BorrowedSocket, RawSocket};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,6 +62,9 @@ pub struct Client {
     /// (`GetCodecVersionResponse::server_instance`): a connection made again
     /// must reach the same one.
     server_instance: Arc<Mutex<Option<String>>>,
+    /// Set once this client has given up on its server, before its domain
+    /// is told to detach.
+    lost: Arc<AtomicBool>,
 }
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -1319,9 +1323,11 @@ impl Client {
         let (sender, mut receiver) = unbounded();
         let client_id = ClientId::new();
         let server_instance = Arc::new(Mutex::new(None));
+        let lost = Arc::new(AtomicBool::new(false));
 
         thread::spawn({
             let server_instance = Arc::clone(&server_instance);
+            let lost = Arc::clone(&lost);
             move || {
                 const BASE_INTERVAL: Duration = Duration::from_secs(1);
                 const MAX_INTERVAL: Duration = Duration::from_secs(10);
@@ -1452,6 +1458,18 @@ impl Client {
                     }
                     Ok(())
                 }
+                lost.store(true, Ordering::SeqCst);
+                // A request made while the connection was ending waits in
+                // the queue, which outlives this thread for as long as the
+                // client does: closed, it takes no more, and each request it
+                // holds is failed rather than left waiting for good.
+                receiver.close();
+                while let Ok(ReaderMessage::SendPdu { pdu, promise }) = receiver.try_recv() {
+                    let _ = promise.try_send(Err(anyhow!(
+                        "lost the terminal server before {} was sent",
+                        pdu.pdu_name()
+                    )));
+                }
                 if let Some(domain_id) = local_domain_id {
                     promise::spawn::spawn_into_main_thread(async move {
                         detach(domain_id).await.ok();
@@ -1469,7 +1487,14 @@ impl Client {
             client_id,
             client_domain_config,
             server_instance,
+            lost,
         }
+    }
+
+    /// Whether this client has given up on its server: its domain detaches,
+    /// or has detached, and attaches nothing more through it.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
     }
 
     pub fn into_client_domain_config(self) -> ClientDomainConfig {

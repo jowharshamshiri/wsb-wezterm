@@ -69,6 +69,9 @@ pub struct Connection<S> {
     /// Armed while bytes wait for the peer and there is a stall limit; moved
     /// on whenever the peer takes some.
     stall: Option<Timer>,
+    /// Why writing to the peer failed, kept while what the peer sent before
+    /// is handed over.
+    write_failed: Option<anyhow::Error>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
@@ -83,6 +86,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             incoming: vec![],
             stall_limit,
             stall: None,
+            write_failed: None,
         }
     }
 
@@ -102,7 +106,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// PDU the peer sent is handed over before `other` is looked at.
     ///
     /// Fails when the peer closes the connection (an `UnexpectedEof`
-    /// `std::io::Error`), when reading or writing fails, and with
+    /// `std::io::Error`), when reading or writing fails (a failed write
+    /// once what the peer sent before is handed over), and with
     /// [`Stalled`] when the peer takes nothing for the stall limit, if the
     /// connection has one, however often `other` completes meanwhile.
     pub async fn next<F: Future>(&mut self, other: F) -> anyhow::Result<Event<F::Output>> {
@@ -117,7 +122,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         other: Pin<&mut F>,
         had_pending: bool,
     ) -> Poll<anyhow::Result<Event<F::Output>>> {
-        self.poll_write(cx)?;
+        if self.write_failed.is_none() {
+            if let Err(err) = self.poll_write(cx) {
+                self.write_failed = Some(err);
+            }
+        }
+        if self.write_failed.is_some() {
+            // A peer that closed may have sent something first, such as a
+            // server saying why it stops: that is handed over, as far as it
+            // is there to read, before the connection ends with the write's
+            // failure.
+            if let Some(pdu) = self.decode()? {
+                return Poll::Ready(Ok(Event::Pdu(Box::new(pdu))));
+            }
+            if let Ok(Some(pdu)) = self.poll_read(cx) {
+                return Poll::Ready(Ok(Event::Pdu(Box::new(pdu))));
+            }
+            let failed = self.write_failed.take().expect("a write failed");
+            return Poll::Ready(Err(failed));
+        }
         // Looked at before anything else is handed over, so that a caller
         // woken without pause still learns the peer took nothing.
         if let (Some(stall), Some(limit)) = (self.stall.as_mut(), self.stall_limit) {
@@ -327,6 +350,38 @@ mod test {
             got.iter().map(|pdu| pdu.serial).collect::<Vec<_>>(),
             expected
         );
+    }
+
+    /// A peer that sends and then closes, while this end has something to
+    /// write to it: writing fails first, and what the peer sent before it
+    /// closed is handed over all the same before the connection ends, with
+    /// the write's failure.
+    #[test]
+    fn what_a_peer_sent_before_it_closed_is_read_though_writing_to_it_fails() {
+        smol::block_on(async {
+            let (mut a, mut b) = pair();
+            b.send(&Pdu::Pong(Pong {}), 7).unwrap();
+            while b.pending() > 0 {
+                b.next(std::future::pending::<()>()).await.unwrap();
+            }
+            drop(b);
+            a.send(&Pdu::Ping(Ping {}), 1).unwrap();
+            match a.next(std::future::pending::<()>()).await.unwrap() {
+                Event::Pdu(decoded) => {
+                    assert_eq!((decoded.serial, decoded.pdu), (7, Pdu::Pong(Pong {})))
+                }
+                other => panic!("the peer's PDU is handed over, not {:?}", other),
+            }
+            let err = a.next(std::future::pending::<()>()).await.unwrap_err();
+            assert_eq!(
+                err.root_cause()
+                    .downcast_ref::<std::io::Error>()
+                    .map(|err| err.kind()),
+                Some(std::io::ErrorKind::BrokenPipe),
+                "{:#}",
+                err
+            );
+        })
     }
 
     #[test]

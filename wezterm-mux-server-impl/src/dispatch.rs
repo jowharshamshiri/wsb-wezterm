@@ -6,6 +6,7 @@ use mux::pane::PaneId;
 use mux::{Mux, MuxNotification};
 use smol::Async;
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wezterm_term::Alert;
 use wezterm_uds::UnixStream;
@@ -17,6 +18,34 @@ pub trait AsRawDesc: std::os::windows::io::AsRawSocket + std::os::windows::io::A
 
 impl AsRawDesc for UnixStream {}
 impl AsRawDesc for AsyncSslStream {}
+
+/// How many clients told that the server stops have not been sent that yet.
+static STOP_NOTICES_OWED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many clients are still owed the server's notice that it stops
+/// (`ServerStopping`): the server waits for each to be written before it
+/// exits, so that every client hears why its panes close. A client that is
+/// gone is owed nothing.
+pub fn stop_notices_owed() -> usize {
+    STOP_NOTICES_OWED.load(Ordering::SeqCst)
+}
+
+/// Held by a client's outbox from the server's stop notice reaching it until
+/// that is written to the client, or the client is gone.
+struct StopNoticeOwed;
+
+impl StopNoticeOwed {
+    fn new() -> Self {
+        STOP_NOTICES_OWED.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for StopNoticeOwed {
+    fn drop(&mut self) {
+        STOP_NOTICES_OWED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// What waits to be sent to one client: replies in the order they came, the
 /// notifications it is to be told of, each kept once, as the latest of its
@@ -32,6 +61,8 @@ struct Outbox {
     notifications: VecDeque<MuxNotification>,
     changed_panes: VecDeque<PaneId>,
     changed: HashSet<PaneId>,
+    /// The server's stop notice is kept or being written for the client.
+    stop_notice: Option<StopNoticeOwed>,
     /// The session has ended: nothing more is kept for it.
     closed: bool,
 }
@@ -52,6 +83,7 @@ impl Outbox {
                 serial: 0,
                 pdu: Pdu::ServerStopping(codec::ServerStopping { signal }),
             });
+            self.stop_notice.get_or_insert_with(StopNoticeOwed::new);
             return;
         }
         if !tells_client(&notification) {
@@ -99,6 +131,8 @@ impl Mailbox {
         true
     }
 
+    /// End the session: what was kept for it goes, a stop notice owed to it
+    /// with the rest.
     fn close(&self) {
         *self.outbox.lock().unwrap() = Outbox {
             closed: true,
@@ -179,7 +213,14 @@ async fn serve<S>(
 where
     S: smol::io::AsyncRead + smol::io::AsyncWrite + Unpin,
 {
+    // The server's stop notice is queued on the connection: once all that
+    // is queued is written, the client has it.
+    let mut stop_notice_queued = false;
     loop {
+        if stop_notice_queued && connection.pending() == 0 {
+            stop_notice_queued = false;
+            mailbox.outbox.lock().unwrap().stop_notice = None;
+        }
         // What waits stays in the outbox, kept as its latest, until the
         // client has taken what was written before.
         if connection.pending() == 0 {
@@ -191,6 +232,9 @@ where
                 )
             };
             for decoded in pdus {
+                if let Pdu::ServerStopping(_) = &decoded.pdu {
+                    stop_notice_queued = true;
+                }
                 connection.send(&decoded.pdu, decoded.serial)?;
             }
             for notification in notifications {

@@ -1,8 +1,9 @@
 //! The server stops on SIGTERM, SIGINT or SIGHUP by closing its panes
 //! first. Each pane's end then says the server was exiting, and which signal
 //! and which sender stopped it (`wsb-wezterm cli pane-end`), and the server
-//! stays to answer that until every pane's program has ended, or for
-//! [`WAIT`] at most, before it exits.
+//! stays to answer that until every pane's program has ended and every
+//! client has been sent that it stops, or for [`WAIT`] at most, before it
+//! exits.
 //!
 //! The server takes over those signals before it listens, so a client that
 //! can reach it stops it this way. A stop that arrives while the server is
@@ -155,6 +156,20 @@ fn stop_now() {
             log::warn!(
                 "the programs of panes {} did not end within {} s of their hangup; exiting",
                 left.join(", "),
+                WAIT.as_secs()
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Each client hears why its panes closed before the server goes: a
+    // client still owed the notice would find only the connection's end.
+    while wezterm_mux_server_impl::dispatch::stop_notices_owed() > 0 {
+        if Instant::now() > deadline {
+            log::warn!(
+                "{} client(s) were not sent that the server stops within {} s of the stop; \
+                 exiting",
+                wezterm_mux_server_impl::dispatch::stop_notices_owed(),
                 WAIT.as_secs()
             );
             break;

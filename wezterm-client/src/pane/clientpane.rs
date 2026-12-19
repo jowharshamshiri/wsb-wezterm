@@ -668,7 +668,13 @@ impl Pane for ClientPane {
         }
 
         if send_kill {
+            // Held until the server answers: closing a GUI's last window
+            // empties its multiplexer, and an empty multiplexer ends the GUI
+            // unless an activity holds it, which would end it before the
+            // server was asked to close the panes of that window.
+            let activity = mux::activity::Activity::new();
             promise::spawn::spawn(async move {
+                let _activity = activity;
                 client
                     .client
                     .kill_pane(KillPane {
