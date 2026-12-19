@@ -602,6 +602,28 @@ impl Mux {
         self.clients.read().get(ident).map(|info| info.role)
     }
 
+    /// A GUI attached to this mux, other than `closer`, that shows the window
+    /// pane `pane_id` is in: one whose workspace (`active_workspace`) is that
+    /// window's. Closing a window in one GUI leaves running the panes another
+    /// GUI still shows.
+    pub fn other_gui_showing_pane(
+        &self,
+        pane_id: PaneId,
+        closer: Option<&ClientId>,
+    ) -> Option<Arc<ClientId>> {
+        let (_, window_id, _) = self.resolve_pane_id(pane_id)?;
+        let workspace = self.get_window(window_id)?.get_workspace().to_string();
+        self.clients
+            .read()
+            .values()
+            .find(|info| {
+                info.role == ClientRole::Gui
+                    && Some(info.client_id.as_ref()) != closer
+                    && info.active_workspace.as_deref() == Some(workspace.as_str())
+            })
+            .map(|info| Arc::clone(&info.client_id))
+    }
+
     /// The rule by which desktop windows size the tab `tab_id`, naming each
     /// GUI attached to this mux that sizes it: a GUI sizes every tab of the
     /// workspace it shows (`active_workspace`, which it tells the mux) to its

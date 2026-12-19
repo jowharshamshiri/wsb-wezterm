@@ -524,6 +524,7 @@ impl SessionHandler {
                 let per_pane = self.per_pane(pane_id);
                 // Read now, while the client waits for the answer and so runs.
                 let client = self.client_id.as_deref().map(mux::pane_end::ClientSeen::of);
+                let closer = self.client_id.clone();
                 spawn_into_main_thread(async move {
                     catch(
                         move || {
@@ -531,6 +532,23 @@ impl SessionHandler {
                             let pane = mux
                                 .get_pane(pane_id)
                                 .ok_or_else(|| anyhow!("no such pane {}", pane_id))?;
+                            // A window closed in one GUI closes its panes only
+                            // where no other GUI shows them: another window still
+                            // showing the same window keeps them running.
+                            if why == mux::pane_end::ClosedFor::Window {
+                                if let Some(other) =
+                                    mux.other_gui_showing_pane(pane_id, closer.as_deref())
+                                {
+                                    log::info!(
+                                        "pane {pane_id} runs on: a window showing it closed, and the \
+                                         GUI of {}@{} (process {}) still shows it",
+                                        other.username,
+                                        other.hostname,
+                                        other.pid
+                                    );
+                                    return Ok(Pdu::UnitResponse(UnitResponse {}));
+                                }
+                            }
                             mux.note_pane_closing(pane_id, why, client);
                             pane.kill();
                             mux.remove_pane(pane_id);
