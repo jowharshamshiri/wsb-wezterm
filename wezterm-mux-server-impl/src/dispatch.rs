@@ -44,6 +44,16 @@ impl Outbox {
             self.pane_changed(pane_id);
             return;
         }
+        // The server stopping goes out as it is told, among the replies,
+        // ahead of every pane change worked out after it: the client hears
+        // it before any of its panes closes.
+        if let MuxNotification::ServerStopping(signal) = notification {
+            self.pdus.push_back(DecodedPdu {
+                serial: 0,
+                pdu: Pdu::ServerStopping(codec::ServerStopping { signal }),
+            });
+            return;
+        }
         if !tells_client(&notification) {
             return;
         }
@@ -294,6 +304,8 @@ fn notification_pdu(
             old_workspace,
             new_workspace,
         })),
+        // Put among the replies as it is told (`Outbox::notify`).
+        MuxNotification::ServerStopping(_) => None,
         MuxNotification::PaneAdded(_)
         | MuxNotification::SaveToDownloads { .. }
         | MuxNotification::WindowRemoved(_)
@@ -320,7 +332,9 @@ fn tells_client(notification: &MuxNotification) -> bool {
         | MuxNotification::TabVarChanged { .. }
         | MuxNotification::WindowVarChanged { .. }
         | MuxNotification::WorkspaceRenamed { .. } => true,
-        MuxNotification::PaneAdded(_)
+        // Put among the replies as it is told (`Outbox::notify`).
+        MuxNotification::ServerStopping(_)
+        | MuxNotification::PaneAdded(_)
         | MuxNotification::SaveToDownloads { .. }
         | MuxNotification::WindowRemoved(_)
         | MuxNotification::WindowCreated(_)
@@ -625,5 +639,35 @@ mod test {
             per_pane.waiting_alerts()[2],
             Alert::TabTitleChanged(Some("t99".to_string()))
         );
+    }
+
+    /// The server stopping is put among the replies as it is told, where the
+    /// changes of the panes it then closes follow it: the client hears it
+    /// before any pane closes, even if a pane's earlier change and a
+    /// notification wait to be sent.
+    #[test]
+    fn the_server_stopping_is_sent_ahead_of_every_pane_change_after_it() {
+        let signal = mux::pane_end::SignalSeen {
+            number: libc::SIGTERM,
+            sender: Some(4242),
+            lineage: vec![],
+        };
+        let mut outbox = kept(vec![
+            MuxNotification::PaneOutput(1),
+            MuxNotification::TabLayoutChanged(7),
+            MuxNotification::ServerStopping(signal.clone()),
+        ]);
+        assert_eq!(outbox.pdus.len(), 1);
+        assert_eq!(
+            outbox.pdus[0].pdu,
+            Pdu::ServerStopping(codec::ServerStopping { signal })
+        );
+        assert_eq!(outbox.pdus[0].serial, 0, "it answers no request");
+        assert_eq!(
+            described(&outbox),
+            vec![format!("{:?}", MuxNotification::TabLayoutChanged(7))],
+            "it is no notification to be replaced or kept as its latest"
+        );
+        assert_eq!(outbox.next_changed_pane(), Some(1));
     }
 }

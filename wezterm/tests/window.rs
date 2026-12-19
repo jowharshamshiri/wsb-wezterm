@@ -308,11 +308,35 @@ fn closing_a_window_another_gui_still_shows_leaves_its_panes_running() {
     assert_eq!(end["closed"]["why"], "window", "{end}");
 }
 
+/// A server stopped by SIGTERM tells its clients before it closes its panes:
+/// the window says the server is stopping, on which signal from which
+/// process, and closes as its panes do, whether it reads that before or
+/// after the connection ends.
+#[test]
+fn a_window_whose_server_is_stopped_says_so_and_closes() {
+    let display = display();
+    let server = Server::sized(80, 24, &["cat"]);
+    let mut window = server.window(&display, 80, 24);
+    wait_for("a window attached", ATTACH, || windows(&server).pop());
+
+    // SAFETY: kill(2) on the server this test started.
+    assert_eq!(
+        unsafe { libc::kill(server.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    wait_for_exit(&mut window, WAIT);
+    let logged = window.logged();
+    let said = format!(
+        "the terminal server is stopping, on signal {} from process {}, so its windows close",
+        libc::SIGTERM,
+        std::process::id()
+    );
+    assert!(logged.contains(&said), "{}", logged);
+}
+
 /// A server that dies, leaving its socket behind with nothing listening:
 /// the window's connection ends, nothing answers on the socket, and the
-/// window says it lost the server and closes. (A server stopped by SIGTERM
-/// closes its panes first, and a window whose panes all close closes for
-/// that, before its connection ends.)
+/// window says it lost the server and closes.
 #[test]
 fn a_window_whose_server_dies_says_so_and_closes() {
     let display = display();

@@ -111,6 +111,10 @@ pub enum MuxNotification {
         old_workspace: String,
         new_workspace: String,
     },
+    /// The server was stopped by the signal it saw, and closes every pane
+    /// next (`close_every_pane_for_exit`): its clients are told before any
+    /// pane closes, so a window closing for it can say why.
+    ServerStopping(pane_end::SignalSeen),
 }
 
 static LAST_SUBSCRIBER_ID: AtomicUsize = AtomicUsize::new(0);
@@ -919,11 +923,13 @@ impl Mux {
         );
     }
 
-    /// The server is exiting, stopped by `signal`: keep that as why each live
-    /// pane is closed, and end the program of each, as closing it would. The
-    /// panes stay, so whoever asks how one ended is answered until the server
-    /// is gone. The panes still running.
+    /// The server is exiting, stopped by `signal`: tell every client so first
+    /// (`ServerStopping`), then keep that as why each live pane is closed, and
+    /// end the program of each, as closing it would. The panes stay, so
+    /// whoever asks how one ended is answered until the server is gone. The
+    /// panes still running.
     pub fn close_every_pane_for_exit(&self, signal: pane_end::SignalSeen) -> Vec<PaneId> {
+        self.notify(MuxNotification::ServerStopping(signal.clone()));
         let panes: Vec<Arc<dyn Pane>> = self.panes.read().values().cloned().collect();
         let mut running = Vec::new();
         for pane in panes {
