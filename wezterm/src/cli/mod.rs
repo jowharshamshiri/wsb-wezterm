@@ -30,6 +30,7 @@ mod set_window_title;
 mod set_window_var;
 mod spawn_command;
 mod split_pane;
+mod startup;
 mod swap_panes;
 mod tls_creds;
 mod zoom_pane;
@@ -172,6 +173,14 @@ Outputs the pane-id for the newly created pane on success"
     #[command(name = "pane-end", rename_all = "kebab")]
     PaneEnd(pane_end::PaneEnd),
 
+    /// Print where the multiplexer server's start-up is, as JSON:
+    /// {"state":"starting"|"started"|"stopping","pane_id":N|null}, the pane
+    /// id being the pane of the program the server was started with, once it
+    /// opened it. Exits with status 3 when the multiplexer has no start-up of
+    /// its own, such as the one a GUI runs.
+    #[command(name = "startup", rename_all = "kebab")]
+    Startup(startup::Startup),
+
     /// Swap two panes, each taking the other's place and size.
     #[command(name = "swap-panes", rename_all = "kebab")]
     SwapPanes(swap_panes::SwapPanes),
@@ -265,6 +274,7 @@ async fn run_cli_async(opts: &crate::Opt, cli: CliCommand) -> anyhow::Result<()>
         CliSubCommand::ResizeSplit(cmd) => cmd.run(client).await,
         CliSubCommand::ResizeTab(cmd) => cmd.run(client).await,
         CliSubCommand::PaneEnd(cmd) => cmd.run(client).await,
+        CliSubCommand::Startup(cmd) => cmd.run(client).await,
         CliSubCommand::SwapPanes(cmd) => cmd.run(client).await,
         CliSubCommand::SpawnCommand(cmd) => cmd.run(client, &crate::init_config(opts)?).await,
         CliSubCommand::Proxy(cmd) => cmd.run(client, &crate::init_config(opts)?).await,

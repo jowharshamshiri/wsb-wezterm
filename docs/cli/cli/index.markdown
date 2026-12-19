@@ -28,6 +28,12 @@ The following rules are used to determine a pane if `--pane-id` is not specified
 
 See also: [wsb-wezterm cli list](list.md)
 
+# A server's start-up
+
+A program that starts a multiplexer server with a program of its own asks
+[startup](startup.md) which pane runs it, and whether the server started or
+was stopped as it started.
+
 # Arranging a tab's panes
 
 Any pane of a tab can be placed, sized and moved freely. Every change is made

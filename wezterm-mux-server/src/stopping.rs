@@ -6,8 +6,12 @@
 //!
 //! The server takes over those signals before it listens, so a client that
 //! can reach it stops it this way. A stop that arrives while the server is
-//! still starting, before its first pane is there, has no pane to close: the
-//! server exits at once, and keeps no end for that pane.
+//! starting goes through the interlock its start-up takes
+//! (`wezterm_mux_server_impl::startup`): one that arrives before the server
+//! opens its first panes means they are never opened, and the server exits
+//! having started nothing; one that arrives while it is opening them (its
+//! `mux-startup` event, or the program it was given) waits until they are
+//! open, then closes them as any stop does, each keeping its end.
 
 use mux::pane_end::{lineage, SignalSeen};
 use mux::Mux;
@@ -108,9 +112,20 @@ pub fn watch() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Close every pane for the signal that arrived, wait for their programs,
-/// and exit.
+/// Once start-up lets the stop through, close every pane for the signal that
+/// arrived, wait for their programs, and exit.
 fn stop_now() {
+    match wezterm_mux_server_impl::startup::stop() {
+        Ok(true) => {}
+        Ok(false) => {
+            log::error!("the server was stopping already when its first stop signal arrived");
+            return;
+        }
+        Err(err) => {
+            log::error!("{err:#}; exiting without closing the panes");
+            std::process::exit(1);
+        }
+    }
     let number = SIGNAL.load(Ordering::SeqCst);
     let sender = u32::try_from(SENDER.load(Ordering::SeqCst))
         .ok()

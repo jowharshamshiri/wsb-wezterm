@@ -62,6 +62,7 @@ for cmd in \
     set-window-var \
     spawn \
     split-pane \
+    startup \
     swap-panes \
     zoom-pane \
     ; do

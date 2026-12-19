@@ -29,6 +29,7 @@ termwiz = { workspace=true, features=["use_serde"] }
 url.workspace = true
 uuid = { workspace = true, features = ["v4", "rng"] }
 wezterm-client.workspace = true
+wezterm-mux-server-formal.workspace = true
 wezterm-term = { workspace=true, features=["use_serde"] }
 wezterm-uds.workspace = true
 

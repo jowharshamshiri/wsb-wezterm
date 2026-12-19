@@ -1,0 +1,6 @@
+Print where the multiplexer server's start-up is, as JSON: {"state":"starting"|"started"|"stopping","pane_id":N|null}, the pane id being the pane of the program the server was started with, once it opened it. Exits with status 3 when the multiplexer has no start-up of its own, such as the one a GUI runs
+
+Usage: wsb-wezterm cli startup
+
+Options:
+  -h, --help  Print help

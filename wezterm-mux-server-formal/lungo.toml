@@ -1,0 +1,20 @@
+# The multiplexer server's start-up interlock, written and proved in Lean
+# (lean/), generated into Rust (src/generated) by lungo. `lungo generate` here
+# writes it, with Lean's toolchain found through elan; `lungo generate
+# --verify` checks that the committed Rust is what the Lean generates now.
+# See README.md.
+project = "lean"
+
+[lean]
+root-modules = ["Startup"]
+exports = [
+  "Startup.Interlock.step",
+  "Startup.Interlock.run",
+  "Startup.Interlock.report",
+]
+
+[assurance]
+require-claims = ["."]
+
+[rust]
+out-dir = "src/generated"

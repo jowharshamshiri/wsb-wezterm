@@ -1734,5 +1734,6 @@ impl Client {
     rpc!(set_tab_layout, SetTabLayout, UnitResponse);
     rpc!(resize_tab, ResizeTab, ResizeTabResponse);
     rpc!(get_pane_end, GetPaneEnd, GetPaneEndResponse);
+    rpc!(get_startup, GetStartup, GetStartupResponse);
     rpc!(set_client_workspace, SetClientWorkspace, UnitResponse);
 }

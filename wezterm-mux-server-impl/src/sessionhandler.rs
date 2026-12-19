@@ -554,6 +554,10 @@ impl SessionHandler {
                 })
                 .detach();
             }
+            Pdu::GetStartup(GetStartup {}) => {
+                let startup = crate::startup::report();
+                send_response(Ok(Pdu::GetStartupResponse(GetStartupResponse { startup })));
+            }
             Pdu::SendPaste(SendPaste { pane_id, data }) => {
                 let sender = self.to_write_tx.clone();
                 let per_pane = self.per_pane(pane_id);
@@ -1225,6 +1229,7 @@ impl SessionHandler {
             | Pdu::ListPanesResponse { .. }
             | Pdu::ResizeTabResponse { .. }
             | Pdu::GetPaneEndResponse { .. }
+            | Pdu::GetStartupResponse { .. }
             | Pdu::SetClipboard { .. }
             | Pdu::NotifyAlert { .. }
             | Pdu::SpawnResponse { .. }

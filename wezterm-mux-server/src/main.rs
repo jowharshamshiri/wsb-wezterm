@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use wezterm_gui_subcommands::*;
-use wezterm_mux_server_impl::update_mux_domains_for_server;
+use wezterm_mux_server_impl::{startup, update_mux_domains_for_server};
 
 mod daemonize;
 #[cfg(unix)]
@@ -233,7 +233,9 @@ fn run() -> anyhow::Result<()> {
 
     let executor = promise::spawn::SimpleExecutor::new();
 
-    // Before listening: a client that can reach the server can stop it.
+    // Before listening: a client that can reach the server can stop it, and
+    // a stop goes through the interlock its start-up takes.
+    startup::install()?;
     #[cfg(unix)]
     stopping::watch()?;
 
@@ -282,29 +284,55 @@ async fn async_run(cmd: Option<CommandBuilder>) -> anyhow::Result<()> {
 
     let domain = mux.default_domain();
 
-    {
-        if let Err(err) = config::with_lua_config_on_main_thread(trigger_mux_startup).await {
-            log::error!("while processing mux-startup event: {:#}", err);
-        }
+    // Start-up opens panes twice, each through the interlock a stop takes
+    // (`startup`): the startup event's, then the program's. Once a stop has
+    // arrived, neither opens; a stop that arrives during either waits for
+    // it, and closes its panes once it is over.
+    if !startup::begin()? {
+        return Ok(());
+    }
+    if let Err(err) = config::with_lua_config_on_main_thread(trigger_mux_startup).await {
+        log::error!("while processing mux-startup event: {:#}", err);
     }
 
+    // The program the server was given always runs, in a window of its own,
+    // whatever the startup event opened. With none given, the default
+    // program runs where the startup event opened no pane.
     let have_panes_in_domain = mux
         .iter_panes()
         .iter()
         .any(|p| p.domain_id() == domain.domain_id());
-
-    if !have_panes_in_domain {
+    if cmd.is_none() && have_panes_in_domain {
+        startup::spawned(true, None)?;
+        return Ok(());
+    }
+    if startup::spawned(false, None)? || !startup::begin()? {
+        return Ok(());
+    }
+    let opened = async {
         let workspace = None;
         let position = None;
         let window_id = mux.new_empty_window(workspace, position);
         domain.attach(Some(*window_id)).await?;
-
-        let _tab = mux
-            .default_domain()
+        mux.default_domain()
             .spawn(config.initial_size(0, None), cmd, None, *window_id)
-            .await?;
+            .await
     }
-    Ok(())
+    .await;
+    let pane = opened
+        .as_ref()
+        .ok()
+        .and_then(|tab| tab.get_active_pane())
+        .map(|pane| pane.pane_id());
+    let stopping = startup::spawned(true, pane)?;
+    match opened {
+        Ok(_) => Ok(()),
+        Err(err) if stopping => {
+            log::error!("could not open the program's pane as the server stopped: {err:#}");
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn terminate_with_error(err: anyhow::Error) -> ! {

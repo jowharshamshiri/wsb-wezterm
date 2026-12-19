@@ -391,6 +391,8 @@ pdu! {
     SetClientWorkspace: 70,
     GetPaneEnd: 71,
     GetPaneEndResponse: 72,
+    GetStartup: 73,
+    GetStartupResponse: 74,
 }
 
 impl Pdu {
@@ -764,6 +766,38 @@ pub struct GetPaneEnd {
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub struct GetPaneEndResponse {
     pub end: Option<PaneEnd>,
+}
+
+/// Asks where the multiplexer server's start-up is.
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
+pub struct GetStartup {}
+
+/// Where the server's start-up is; none for a multiplexer that has no
+/// start-up of its own, such as the one a GUI runs.
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
+pub struct GetStartupResponse {
+    pub startup: Option<Startup>,
+}
+
+/// Where a multiplexer server's start-up is, and the pane of the program it
+/// was given once it opened it.
+#[derive(Deserialize, Serialize, PartialEq, Eq, Debug, Clone)]
+pub struct Startup {
+    pub state: StartupState,
+    pub pane_id: Option<PaneId>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, Debug, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupState {
+    /// Opening its first panes: its `mux-startup` event's, then the
+    /// program it was given.
+    Starting,
+    /// Its first panes are open.
+    Started,
+    /// A stop arrived: it is stopping, or will once the panes it is opening
+    /// are open.
+    Stopping,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
