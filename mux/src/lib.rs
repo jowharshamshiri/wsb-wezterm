@@ -912,6 +912,19 @@ impl Mux {
         why: pane_end::ClosedFor,
         client: Option<pane_end::ClientSeen>,
     ) {
+        // Logged, so that a pane gone can be read from the log too: why, and
+        // which client asked.
+        log::info!(
+            "pane {pane_id} closes: closed for its {}, by {}",
+            why.as_str(),
+            match &client {
+                Some(client) => format!(
+                    "the client of {}@{} (process {})",
+                    client.username, client.hostname, client.pid
+                ),
+                None => "this program".to_string(),
+            }
+        );
         self.pane_ends.lock().closing(
             pane_id,
             pane_end::Closed {
@@ -1037,6 +1050,10 @@ impl Mux {
             // domain they are in: the panes of a domain attached from a server are
             // killed in the server. Detaching the domain instead took every other
             // window of that domain away with this one.
+            log::info!(
+                "window {window_id} closes, and with it its tabs {:?}",
+                window.iter_tabs().map(|tab| tab.tab_id()).collect::<Vec<_>>()
+            );
             for tab in window.iter_tabs() {
                 self.remove_tab_internal(tab.tab_id());
             }

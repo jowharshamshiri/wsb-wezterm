@@ -291,6 +291,20 @@ fn closing_a_window_another_gui_still_shows_leaves_its_panes_running() {
         vec![second_gui["pid"].clone()],
         "the second GUI still shows it"
     );
+    // The logs say what closed and what was kept, and which GUI by its
+    // process, so that a close can be read from them afterwards.
+    let kept = format!(
+        "pane 0 runs on: a window showing it closed, and the GUI of {}@{} (process {}) still shows it",
+        second_gui["username"].as_str().unwrap(),
+        second_gui["hostname"].as_str().unwrap(),
+        second_gui["pid"]
+    );
+    assert!(server.logged().contains(&kept), "{}", server.logged());
+    assert!(
+        first.logged().contains("closes, and with it its tabs"),
+        "{}",
+        first.logged()
+    );
 
     close_window(&display, &second_id);
     wait_for_exit(&mut second, WAIT);
@@ -306,6 +320,13 @@ fn closing_a_window_another_gui_still_shows_leaves_its_panes_running() {
             .then(|| serde_json::from_slice::<Value>(&output.stdout).unwrap())
     });
     assert_eq!(end["closed"]["why"], "window", "{end}");
+    let closed = format!(
+        "pane 0 closes: closed for its window, by the client of {}@{} (process {})",
+        second_gui["username"].as_str().unwrap(),
+        second_gui["hostname"].as_str().unwrap(),
+        second_gui["pid"]
+    );
+    assert!(server.logged().contains(&closed), "{}", server.logged());
 }
 
 /// A server stopped by SIGTERM tells its clients before it closes its panes:
