@@ -259,6 +259,7 @@ wezterm-font = { path = "wezterm-font" }
 wezterm-gui-subcommands = { path = "wezterm-gui-subcommands" }
 wezterm-input-types = { version="0.1", path = "wezterm-input-types", default-features=false }
 wezterm-mux-server-impl = { path = "wezterm-mux-server-impl" }
+wezterm-mux-server-formal = { path = "wezterm-mux-server-formal" }
 wezterm-open-url = { path = "wezterm-open-url" }
 wezterm-release = { path = "wezterm-release" }
 wezterm-ssh = { path = "wezterm-ssh" }

@@ -36,6 +36,13 @@ impl Server {
     /// A server whose first pane runs `program` in a tab of `cols` by `rows`
     /// cells. A pane spawned without a program runs `cat`.
     pub fn sized(cols: usize, rows: usize, program: &[&str]) -> Self {
+        Self::configured(cols, rows, program, "")
+    }
+
+    /// A server as `sized` makes, whose configuration runs the Lua `prelude`
+    /// first, with `wezterm` the module, before it returns its settings: to
+    /// handle its events, such as `mux-startup`.
+    pub fn configured(cols: usize, rows: usize, program: &[&str], prelude: &str) -> Self {
         // A unix socket path is limited to about 100 bytes.
         let dir = tempfile::Builder::new()
             .prefix("relay")
@@ -47,7 +54,8 @@ impl Server {
         std::fs::write(
             &config,
             format!(
-                "return {{ unix_domains = {{ {{ name = 't', socket_path = '{}' }} }}, \
+                "local wezterm = require 'wsb-wezterm'\n{prelude}\n\
+                 return {{ unix_domains = {{ {{ name = 't', socket_path = '{}' }} }}, \
                  initial_cols = {cols}, initial_rows = {rows}, default_prog = {{ 'cat' }} }}\n",
                 socket.display()
             ),

@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "program": "WeztermMuxServerFormal",
+  "provenance": {
+    "lean_version": "4.35.0",
+    "lean_githash": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+    "lungo_version": "1.132.0",
+    "bir_version": 3,
+    "runtime_abi": 3
+  },
+  "library": {
+    "package": "lungo",
+    "schema_version": 1
+  },
+  "specifications": [],
+  "facilities": [],
+  "assumptions": [],
+  "claims": [
+    {
+      "name": "Startup.Interlock.a_close_stops_the_server",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.step"
+      ],
+      "specifications": [],
+      "statement": "∀ (phase : Startup.Interlock.Phase) (event : Startup.Interlock.Event),\n  (Startup.Interlock.step phase event).snd = Startup.Interlock.Act.close →\n    (Startup.Interlock.step phase event).fst = Startup.Interlock.Phase.stopped",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "6f9d96d21f07b09d0af0472cfdef006d8327802b355d59582a552245c13a9ab9",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 129,
+          "column": 1
+        },
+        "end": {
+          "line": 133,
+          "column": 98
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.a_spawn_is_closed_only_at_its_end",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.step"
+      ],
+      "specifications": [],
+      "statement": "∀ (asked : Bool) (event : Startup.Interlock.Event),\n  (Startup.Interlock.step (Startup.Interlock.Phase.spawning asked) event).snd = Startup.Interlock.Act.close →\n    ∃ last, event = Startup.Interlock.Event.spawned last",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "Quot.sound",
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "01c588ab900f07fd7a3559b0cf52d5e785b3309fbdd111235f3bc9ec0b653d23",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 135,
+          "column": 1
+        },
+        "end": {
+          "line": 140,
+          "column": 72
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.a_stop_during_a_spawn_waits_for_it",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.step"
+      ],
+      "specifications": [],
+      "statement": "∀ (last : Bool),\n  Startup.Interlock.step (Startup.Interlock.Phase.spawning false) Startup.Interlock.Event.stop =\n      (Startup.Interlock.Phase.spawning true, Startup.Interlock.Act.wait) ∧\n    Startup.Interlock.step (Startup.Interlock.Phase.spawning true) (Startup.Interlock.Event.spawned last) =\n      (Startup.Interlock.Phase.stopped, Startup.Interlock.Act.close)",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "27c29585119d18d9360bd48e96c12c5384361f08886fe8d071e3190672b43cc1",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 142,
+          "column": 1
+        },
+        "end": {
+          "line": 147,
+          "column": 29
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.a_stopped_server_closes_nothing_again",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.run"
+      ],
+      "specifications": [],
+      "statement": "∀ (events : List Startup.Interlock.Event),\n  (Startup.Interlock.run Startup.Interlock.Phase.stopped events).fst = Startup.Interlock.Phase.stopped ∧\n    ¬Startup.Interlock.Act.close ∈ (Startup.Interlock.run Startup.Interlock.Phase.stopped events).snd",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "f8e1522840209f797478fd7de713d4812682dad003cdbab30ddec19dce8fd9ea",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 149,
+          "column": 1
+        },
+        "end": {
+          "line": 161,
+          "column": 46
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.every_stop_closes",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.run"
+      ],
+      "specifications": [],
+      "statement": "∀ (phase : Startup.Interlock.Phase) (events : List Startup.Interlock.Event),\n  Startup.Interlock.stopAsked phase = false →\n    Startup.Interlock.Event.stop ∈ events →\n      Startup.Interlock.Act.close ∈ (Startup.Interlock.run phase events).snd ∨\n        (Startup.Interlock.run phase events).fst = Startup.Interlock.Phase.spawning true",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "b32b7df18a5c0af141a13da34480edb42c5cbf647fcd7d1917427e32a6f906ec",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 188,
+          "column": 1
+        },
+        "end": {
+          "line": 219,
+          "column": 23
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.it_reports_started_only_when_started",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.report"
+      ],
+      "specifications": [],
+      "statement": "∀ (phase : Startup.Interlock.Phase),\n  Startup.Interlock.report phase = Startup.Interlock.Report.started ↔ phase = Startup.Interlock.Phase.started",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "2639e5b8ad8ee36f126bafb960101467fd39f8b054d8892d7e00d688adc61b9a",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 247,
+          "column": 1
+        },
+        "end": {
+          "line": 253,
+          "column": 23
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.it_reports_stopping_exactly_once_asked",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.report"
+      ],
+      "specifications": [],
+      "statement": "∀ (phase : Startup.Interlock.Phase),\n  Startup.Interlock.report phase = Startup.Interlock.Report.stopping ↔ Startup.Interlock.stopAsked phase = true",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "3856db2557d5282841022a70ba5805f975be4abddef5fece38046c29945237fb",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 239,
+          "column": 1
+        },
+        "end": {
+          "line": 245,
+          "column": 34
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.nothing_spawns_after_a_stop",
+      "relation": "lungo.law",
+      "subjects": [
+        "Startup.Interlock.step"
+      ],
+      "specifications": [],
+      "statement": "∀ (phase : Startup.Interlock.Phase) (events : List Startup.Interlock.Event),\n  ¬Startup.Interlock.Act.spawn ∈\n      (Startup.Interlock.run (Startup.Interlock.step phase Startup.Interlock.Event.stop).fst events).snd",
+      "status": "proved",
+      "evidence_trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false
+      },
+      "assumptions": [],
+      "package": "WeztermMuxServerFormal",
+      "fingerprint": "b8624cd8968abf6dec5fa1182a200384f4b9369ee06f27dedc295c7ebcc740a0",
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 119,
+          "column": 1
+        },
+        "end": {
+          "line": 127,
+          "column": 32
+        }
+      }
+    }
+  ],
+  "roles": [],
+  "exports": [
+    {
+      "name": "Startup.Interlock.report",
+      "module": "Startup.Interlock",
+      "async": false,
+      "trust": {
+        "axioms": [],
+        "depends_on_sorry": false,
+        "unsafe_dependencies": [],
+        "partial_dependencies": [],
+        "extern_dependencies": []
+      },
+      "claims": [
+        "Startup.Interlock.it_reports_started_only_when_started",
+        "Startup.Interlock.it_reports_stopping_exactly_once_asked"
+      ],
+      "assumptions": [],
+      "facilities": [],
+      "roles": [],
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 231,
+          "column": 1
+        },
+        "end": {
+          "line": 237,
+          "column": 26
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.run",
+      "module": "Startup.Interlock",
+      "async": false,
+      "trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false,
+        "unsafe_dependencies": [],
+        "partial_dependencies": [],
+        "extern_dependencies": []
+      },
+      "claims": [
+        "Startup.Interlock.a_stopped_server_closes_nothing_again",
+        "Startup.Interlock.every_stop_closes"
+      ],
+      "assumptions": [],
+      "facilities": [],
+      "roles": [],
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 88,
+          "column": 1
+        },
+        "end": {
+          "line": 92,
+          "column": 103
+        }
+      }
+    },
+    {
+      "name": "Startup.Interlock.step",
+      "module": "Startup.Interlock",
+      "async": false,
+      "trust": {
+        "axioms": [
+          "propext"
+        ],
+        "depends_on_sorry": false,
+        "unsafe_dependencies": [],
+        "partial_dependencies": [],
+        "extern_dependencies": []
+      },
+      "claims": [
+        "Startup.Interlock.a_close_stops_the_server",
+        "Startup.Interlock.a_spawn_is_closed_only_at_its_end",
+        "Startup.Interlock.a_stop_during_a_spawn_waits_for_it",
+        "Startup.Interlock.nothing_spawns_after_a_stop"
+      ],
+      "assumptions": [],
+      "facilities": [],
+      "roles": [],
+      "source": {
+        "package": "WeztermMuxServerFormal",
+        "file": "Startup/Interlock.lean",
+        "start": {
+          "line": 74,
+          "column": 1
+        },
+        "end": {
+          "line": 86,
+          "column": 33
+        }
+      }
+    }
+  ]
+}

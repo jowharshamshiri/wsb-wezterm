@@ -1,0 +1,11 @@
+name = "WeztermMuxServerFormal"
+defaultTargets = ["Startup"]
+
+[[lean_lib]]
+name = "Startup"
+
+[[require]]
+name = "lungo"
+git = "https://github.com/machinefabric/lungo-rs"
+rev = "v1.132.0"
+subDir = "lean"

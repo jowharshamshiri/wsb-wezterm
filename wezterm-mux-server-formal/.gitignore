@@ -1,0 +1,2 @@
+# Lake builds the Lean project and keeps the packages it fetches here.
+/lean/.lake/

@@ -3440,6 +3440,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "lungo"
+version = "1.132.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1920c4d8f3695f0d28f2ba4f5d82986ca3f9a3cdc5c1fe6e1da0173786a70a0c"
+dependencies = [
+ "lungo-runtime",
+ "num-bigint",
+ "num-traits",
+]
+
+[[package]]
+name = "lungo-runtime"
+version = "1.132.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e88e9ed05494fcc82730917d0b5e15a31c04ae066552b6701b506ef543c48b"
+dependencies = [
+ "getrandom 0.3.4",
+ "libc",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7397,6 +7422,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wezterm-mux-server-formal"
+version = "0.1.0"
+dependencies = [
+ "lungo",
+]
+
+[[package]]
 name = "wezterm-mux-server-impl"
 version = "0.1.0"
 dependencies = [
@@ -7421,6 +7453,7 @@ dependencies = [
  "url",
  "uuid",
  "wezterm-client",
+ "wezterm-mux-server-formal",
  "wezterm-term",
  "wezterm-uds",
  "windows-sys 0.61.2",

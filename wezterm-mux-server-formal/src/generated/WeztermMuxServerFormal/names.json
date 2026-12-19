@@ -1,0 +1,152 @@
+[
+  {
+    "lean_name": "Startup.Interlock.Act",
+    "kind": "type",
+    "rust_path": "interlock::Act",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.Event",
+    "kind": "type",
+    "rust_path": "interlock::Event",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.Phase",
+    "kind": "type",
+    "rust_path": "interlock::Phase",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.Report",
+    "kind": "type",
+    "rust_path": "interlock::Report",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.report",
+    "kind": "function",
+    "rust_path": "interlock::report",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.run",
+    "kind": "function",
+    "rust_path": "interlock::run",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.step",
+    "kind": "function",
+    "rust_path": "interlock::step",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.Act.spawn",
+    "kind": "constructor",
+    "rust_path": "interlock::Act::Spawn",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Act.skip",
+    "kind": "constructor",
+    "rust_path": "interlock::Act::Skip",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Act.wait",
+    "kind": "constructor",
+    "rust_path": "interlock::Act::Wait",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Act.close",
+    "kind": "constructor",
+    "rust_path": "interlock::Act::Close",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Act.nothing",
+    "kind": "constructor",
+    "rust_path": "interlock::Act::Nothing",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Act.refuse",
+    "kind": "constructor",
+    "rust_path": "interlock::Act::Refuse",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Event.begin",
+    "kind": "constructor",
+    "rust_path": "interlock::Event::Begin",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Event.spawned",
+    "kind": "constructor",
+    "rust_path": "interlock::Event::Spawned",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Event.spawned.last",
+    "kind": "field",
+    "rust_path": "interlock::Event::Spawned.last",
+    "renamed": false
+  },
+  {
+    "lean_name": "Startup.Interlock.Event.stop",
+    "kind": "constructor",
+    "rust_path": "interlock::Event::Stop",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Phase.starting",
+    "kind": "constructor",
+    "rust_path": "interlock::Phase::Starting",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Phase.spawning",
+    "kind": "constructor",
+    "rust_path": "interlock::Phase::Spawning",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Phase.spawning.stopAsked",
+    "kind": "field",
+    "rust_path": "interlock::Phase::Spawning.stop_asked",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Phase.started",
+    "kind": "constructor",
+    "rust_path": "interlock::Phase::Started",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Phase.stopped",
+    "kind": "constructor",
+    "rust_path": "interlock::Phase::Stopped",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Report.starting",
+    "kind": "constructor",
+    "rust_path": "interlock::Report::Starting",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Report.started",
+    "kind": "constructor",
+    "rust_path": "interlock::Report::Started",
+    "renamed": true
+  },
+  {
+    "lean_name": "Startup.Interlock.Report.stopping",
+    "kind": "constructor",
+    "rust_path": "interlock::Report::Stopping",
+    "renamed": true
+  }
+]

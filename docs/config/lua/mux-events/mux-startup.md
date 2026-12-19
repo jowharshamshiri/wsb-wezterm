@@ -7,7 +7,10 @@ It is triggered before any default program is started.
 
 If the `mux-startup` event causes any panes to be created then those will
 take precedence over the default program configuration and no additional
-default program will be spawned.
+default program will be spawned. A program given to the server on its command
+line (`wsb-wezterm-mux-server -- PROG`) always runs, in a window of its own,
+once the event's panes are open; `wsb-wezterm cli startup` names its pane
+([startup](../../../cli/cli/startup.md)).
 
 This event is useful for starting a set of programs in a standard
 configuration to save you the effort of doing it manually each time:
