@@ -211,6 +211,19 @@ fn process_unilateral(
         }
     };
     match &decoded.pdu {
+        Pdu::ServerStopping(ServerStopping { signal }) => {
+            // Said before any pane closes: the windows close as their panes
+            // do, maybe before the connection's end is read.
+            log::error!(
+                "the terminal server is stopping, on signal {}{}, so its windows close",
+                signal.number,
+                match signal.sender {
+                    Some(pid) => format!(" from process {pid}"),
+                    None => String::new(),
+                }
+            );
+            return Ok(());
+        }
         Pdu::WindowWorkspaceChanged(WindowWorkspaceChanged {
             window_id,
             workspace,

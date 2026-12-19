@@ -43,9 +43,11 @@ status 3; any other failure, such as no multiplexer answering, exits with 1.
 ## A server that is stopped
 
 A server sent SIGTERM, SIGINT or SIGHUP closes every pane before it exits: it
-hangs up each pane's program, keeping as the pane's end that the server was
-exiting, with the signal and its sender, and answers `pane-end` until every
-program has ended, or for 10 seconds at most. It then exits with status 0.
+first tells each client it is stopping, with the signal and its sender, so a
+window that closes as its panes do can say why; then it hangs up each pane's
+program, keeping as the pane's end that the server was exiting, with the
+signal and its sender, and answers `pane-end` until every program has ended,
+or for 10 seconds at most. It then exits with status 0.
 
 The server takes over these signals before it listens, so any client that can
 reach it stops it this way. A server stopped while it is still starting never

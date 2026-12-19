@@ -1248,6 +1248,7 @@ impl SessionHandler {
             | Pdu::ResizeTabResponse { .. }
             | Pdu::GetPaneEndResponse { .. }
             | Pdu::GetStartupResponse { .. }
+            | Pdu::ServerStopping { .. }
             | Pdu::SetClipboard { .. }
             | Pdu::NotifyAlert { .. }
             | Pdu::SpawnResponse { .. }

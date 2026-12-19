@@ -97,6 +97,8 @@ impl GuiFrontEnd {
                 MuxNotification::WindowInvalidated(_) => {}
                 MuxNotification::PaneOutput(_) => {}
                 MuxNotification::PaneAdded(_) => {}
+                // A server's own; a GUI's mux tells it nothing.
+                MuxNotification::ServerStopping(_) => {}
                 MuxNotification::Alert {
                     pane_id,
                     alert:

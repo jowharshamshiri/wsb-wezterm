@@ -1384,7 +1384,8 @@ impl TermWindow {
                 | MuxNotification::Empty
                 | MuxNotification::TabVarChanged { .. }
                 | MuxNotification::WindowVarChanged { .. }
-                | MuxNotification::WindowCreated(_) => {}
+                | MuxNotification::WindowCreated(_)
+                | MuxNotification::ServerStopping(_) => {}
             },
             TermWindowNotif::EmitStatusUpdate => {
                 self.emit_status_event();
@@ -1592,7 +1593,9 @@ impl TermWindow {
             // Variables identify tabs and windows to programs; they show nowhere.
             | MuxNotification::TabVarChanged { .. }
             | MuxNotification::WindowVarChanged { .. }
-            | MuxNotification::WindowWorkspaceChanged(_) => return true,
+            | MuxNotification::WindowWorkspaceChanged(_)
+            // A server's own; a GUI's mux tells it nothing.
+            | MuxNotification::ServerStopping(_) => return true,
             MuxNotification::Alert {
                 alert: Alert::PaletteChanged { .. },
                 ..

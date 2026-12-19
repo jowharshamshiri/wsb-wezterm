@@ -17,7 +17,7 @@ use config::keyassignment::{PaneDirection, ScrollbackEraseMode};
 use mux::client::{ClientId, ClientInfo, ClientRole};
 use mux::layout::{LayoutNode, LayoutSize};
 use mux::pane::PaneId;
-use mux::pane_end::{ClosedFor, PaneEnd};
+use mux::pane_end::{ClosedFor, PaneEnd, SignalSeen};
 use mux::renderable::{RenderableDimensions, StableCursorPosition};
 use mux::tab::{PaneNode, SerdeUrl, SplitDirection, SplitRequest, TabId};
 use mux::window::WindowId;
@@ -393,6 +393,7 @@ pdu! {
     GetPaneEndResponse: 72,
     GetStartup: 73,
     GetStartupResponse: 74,
+    ServerStopping: 75,
 }
 
 impl Pdu {
@@ -766,6 +767,14 @@ pub struct GetPaneEnd {
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub struct GetPaneEndResponse {
     pub end: Option<PaneEnd>,
+}
+
+/// Sent by a server stopped by a signal, before it closes any pane: the
+/// signal it saw, and its sender. A client's windows then close as the panes
+/// do, and it can say why.
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
+pub struct ServerStopping {
+    pub signal: SignalSeen,
 }
 
 /// Asks where the multiplexer server's start-up is.
