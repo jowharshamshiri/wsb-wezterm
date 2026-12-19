@@ -18,7 +18,10 @@ $ wsb-wezterm cli pane-end --pane-id 3
 ```
 
 `closed` is `null` when the multiplexer did not close the pane, and its
-program ended by itself. Otherwise:
+program ended by itself. A window closed in one GUI while another GUI attached
+to the server still shows it closes none of its panes, and leaves no end:
+they run on in the server, and only the last GUI showing the window closes
+them by closing it. Otherwise:
 
 | Field | |
 |---|---|

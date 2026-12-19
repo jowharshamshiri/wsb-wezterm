@@ -7078,6 +7078,7 @@ dependencies = [
  "wezterm-term",
  "wezterm-version",
  "winapi",
+ "xcb",
 ]
 
 [[package]]

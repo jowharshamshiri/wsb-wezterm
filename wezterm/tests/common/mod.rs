@@ -264,18 +264,33 @@ impl Server {
     /// A window as `window` makes, whose domain connects to the unix socket
     /// `socket`, which passes its connections on to this server.
     pub fn window_on(&self, display: &str, cols: usize, rows: usize, socket: &Path) -> Window {
+        self.window_named(display, cols, rows, socket, "window", "")
+    }
+
+    /// A window as `window` makes, of its own name `name` (its folder and its
+    /// log are named by it, so that several attach at once), with the Lua
+    /// `settings` added to its configuration's table.
+    pub fn window_named(
+        &self,
+        display: &str,
+        cols: usize,
+        rows: usize,
+        socket: &Path,
+        name: &str,
+        settings: &str,
+    ) -> Window {
         // The window watches the folder of its configuration and loads it
         // again at each change there, sizing its tabs again: the folder
         // holds nothing else, so that the log, sockets and files of the test
         // change nothing in it.
-        let folder = self.dir.path().join("window");
+        let folder = self.dir.path().join(name);
         std::fs::create_dir(&folder).unwrap();
         let config = folder.join("window.lua");
         std::fs::write(
             &config,
             format!(
                 "return {{ unix_domains = {{ {{ name = 't', socket_path = '{}' }} }}, \
-                 initial_cols = {cols}, initial_rows = {rows} }}\n",
+                 initial_cols = {cols}, initial_rows = {rows}, {settings} }}\n",
                 socket.display()
             ),
         )
@@ -285,7 +300,7 @@ impl Server {
             .arg("--config-file")
             .arg(&config)
             .args(["connect", "t"]);
-        let log = self.dir.path().join("window.log");
+        let log = self.dir.path().join(format!("{name}.log"));
         let child = Self::environment(&mut command, self.dir.path(), &self.socket, &config)
             .env("DISPLAY", display)
             .env_remove("WAYLAND_DISPLAY")

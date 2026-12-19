@@ -208,6 +208,106 @@ fn wait_for_exit(window: &mut common::Window, wait: Duration) {
     }
 }
 
+/// Asks the X window `id` on `display` to close, as its close button does:
+/// the window manager's WM_DELETE_WINDOW message.
+#[cfg(not(target_os = "macos"))]
+fn close_window(display: &str, id: &str) {
+    use xcb::Xid;
+    let (conn, _) = xcb::Connection::connect(Some(display)).expect("the X display");
+    let atom = |name: &str| {
+        let cookie = conn.send_request(&xcb::x::InternAtom {
+            only_if_exists: false,
+            name: name.as_bytes(),
+        });
+        conn.wait_for_reply(cookie).expect("an atom").atom()
+    };
+    let (protocols, delete) = (atom("WM_PROTOCOLS"), atom("WM_DELETE_WINDOW"));
+    let window: xcb::x::Window = xcb::XidNew::new(id.parse::<u32>().expect("a window id"));
+    conn.send_and_check_request(&xcb::x::SendEvent {
+        propagate: false,
+        destination: xcb::x::SendEventDest::Window(window),
+        event_mask: xcb::x::EventMask::empty(),
+        event: &xcb::x::ClientMessageEvent::new(
+            window,
+            protocols,
+            xcb::x::ClientMessageData::Data32([
+                delete.resource_id(),
+                xcb::x::CURRENT_TIME,
+                0,
+                0,
+                0,
+            ]),
+        ),
+    })
+    .expect("the close message is sent");
+}
+
+/// Two GUIs show the same window of the multiplexer. Closing it in one
+/// closes that GUI's window and leaves the pane running, which the other
+/// still shows; closing it in the last GUI that shows it closes the pane, as
+/// closing a window closes its tabs.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn closing_a_window_another_gui_still_shows_leaves_its_panes_running() {
+    let display = display();
+    let server = Server::sized(80, 24, &["cat"]);
+    let never = "window_close_confirmation = 'NeverPrompt'";
+    let mut first = server.window_named(&display, 80, 24, server.socket(), "first", never);
+    let first_gui = wait_for("the first window attached", ATTACH, || windows(&server).pop());
+    let first_id = window_of(&display, &first_gui);
+    let mut second = server.window_named(&display, 80, 24, server.socket(), "second", never);
+    let second_gui = wait_for("the second window attached", ATTACH, || {
+        windows(&server)
+            .into_iter()
+            .find(|gui| gui["pid"] != first_gui["pid"])
+    });
+    let second_id = window_of(&display, &second_gui);
+
+    close_window(&display, &first_id);
+    wait_for_exit(&mut first, WAIT);
+    let panes = server.panes();
+    assert_eq!(
+        panes.len(),
+        1,
+        "the pane runs on while the second GUI shows it; the first logged: {}",
+        first.logged()
+    );
+    let ended = server
+        .wezterm()
+        .args(["cli", "--no-auto-start", "pane-end", "--pane-id", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ended.status.code(),
+        Some(3),
+        "the pane was not closed: {}",
+        String::from_utf8_lossy(&ended.stdout)
+    );
+    assert_eq!(
+        windows(&server)
+            .iter()
+            .map(|gui| gui["pid"].clone())
+            .collect::<Vec<_>>(),
+        vec![second_gui["pid"].clone()],
+        "the second GUI still shows it"
+    );
+
+    close_window(&display, &second_id);
+    wait_for_exit(&mut second, WAIT);
+    let end = wait_for("the pane's close", WAIT, || {
+        let output = server
+            .wezterm()
+            .args(["cli", "--no-auto-start", "pane-end", "--pane-id", "0"])
+            .output()
+            .unwrap();
+        output
+            .status
+            .success()
+            .then(|| serde_json::from_slice::<Value>(&output.stdout).unwrap())
+    });
+    assert_eq!(end["closed"]["why"], "window", "{end}");
+}
+
 /// A server that dies, leaving its socket behind with nothing listening:
 /// the window's connection ends, nothing answers on the socket, and the
 /// window says it lost the server and closes. (A server stopped by SIGTERM
