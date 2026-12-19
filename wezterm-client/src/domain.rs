@@ -790,6 +790,13 @@ impl ClientDomain {
                                     entry.size,
                                     &entry.title,
                                 ));
+                                log::info!(
+                                    "pane {} of the terminal server shows here again as \
+                                     pane {}, in domain {}",
+                                    entry.pane_id,
+                                    pane.pane_id(),
+                                    inner.local_domain_id
+                                );
                                 mux.add_pane(&pane).expect("failed to add pane to mux");
                                 pane
                             }
@@ -802,11 +809,11 @@ impl ClientDomain {
                             entry.size,
                             &entry.title,
                         ));
-                        log::debug!(
-                            "domain: {} attaching to remote pane {:?} -> local pane_id {}",
-                            inner.local_domain_id,
-                            entry,
-                            pane.pane_id()
+                        log::info!(
+                            "pane {} of the terminal server shows here as pane {}, in domain {}",
+                            entry.pane_id,
+                            pane.pane_id(),
+                            inner.local_domain_id
                         );
                         mux.add_pane(&pane).expect("failed to add pane to mux");
                         pane
@@ -926,6 +933,15 @@ impl ClientDomain {
             .ok_or_else(|| anyhow!("domain {} is not a ClientDomain", domain_id))?;
         let threshold = domain.config.local_echo_threshold_ms();
         let overlay_lag_indicator = domain.config.overlay_lag_indicator();
+
+        // A client that gave up on its server while its panes were being
+        // listed has had its detach already, which found nothing attached:
+        // its panes would stay in windows nothing closes. Both run on this
+        // thread, so a client given up after this attaches first and its
+        // detach then closes what it attached.
+        if client.is_lost() {
+            bail!("lost the terminal server before its panes were attached");
+        }
 
         let inner = Arc::new(ClientInner::new(
             domain_id,

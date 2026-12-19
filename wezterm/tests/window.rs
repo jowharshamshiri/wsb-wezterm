@@ -242,6 +242,17 @@ fn close_window(display: &str, id: &str) {
     .expect("the close message is sent");
 }
 
+/// Whether `window` shows the server's pane `pane`: a window logs each pane
+/// of the server as it attaches it. A GUI is listed by the server as soon as
+/// it connects, before it attaches anything; it tells the server the
+/// workspace it shows, and has the server's answer, before it asks for the
+/// panes to attach.
+fn shows_pane(window: &common::Window, pane: u64) -> bool {
+    window.logged().contains(&format!(
+        "pane {pane} of the terminal server shows here as pane"
+    ))
+}
+
 /// Two GUIs show the same window of the multiplexer. Closing it in one
 /// closes that GUI's window and leaves the pane running, which the other
 /// still shows; closing it in the last GUI that shows it closes the pane, as
@@ -253,13 +264,21 @@ fn closing_a_window_another_gui_still_shows_leaves_its_panes_running() {
     let server = Server::sized(80, 24, &["cat"]);
     let never = "window_close_confirmation = 'NeverPrompt'";
     let mut first = server.window_named(&display, 80, 24, server.socket(), "first", never);
-    let first_gui = wait_for("the first window attached", ATTACH, || windows(&server).pop());
+    let first_gui = wait_for("the first window showing the pane", ATTACH, || {
+        shows_pane(&first, 0)
+            .then(|| windows(&server).pop())
+            .flatten()
+    });
     let first_id = window_of(&display, &first_gui);
     let mut second = server.window_named(&display, 80, 24, server.socket(), "second", never);
-    let second_gui = wait_for("the second window attached", ATTACH, || {
-        windows(&server)
-            .into_iter()
-            .find(|gui| gui["pid"] != first_gui["pid"])
+    let second_gui = wait_for("the second window showing the pane", ATTACH, || {
+        shows_pane(&second, 0)
+            .then(|| {
+                windows(&server)
+                    .into_iter()
+                    .find(|gui| gui["pid"] != first_gui["pid"])
+            })
+            .flatten()
     });
     let second_id = window_of(&display, &second_gui);
 
@@ -355,9 +374,15 @@ fn a_window_whose_server_is_stopped_says_so_and_closes() {
     assert!(logged.contains(&said), "{}", logged);
 }
 
-/// A server that dies, leaving its socket behind with nothing listening:
-/// the window's connection ends, nothing answers on the socket, and the
-/// window says it lost the server and closes.
+/// A server that dies, leaving its socket behind: the window's connection
+/// ends, the server is not there to connect to again, and the window says it
+/// lost the server and closes. As the dying server's descriptors close, its
+/// listening socket may close after the window's connection: connecting again
+/// then finds the socket refusing, or reaches the closing listener, which
+/// ends that connection before the server says which it is. Either way the
+/// server is gone. The server lists the window as soon as it connects, so
+/// the server may die while the window is still attaching to it: the attach
+/// then fails with the connection, and the window says so as it ends.
 #[test]
 fn a_window_whose_server_dies_says_so_and_closes() {
     let display = display();
@@ -369,13 +394,14 @@ fn a_window_whose_server_dies_says_so_and_closes() {
     server.child.wait().unwrap();
     wait_for_exit(&mut window, WAIT);
     let logged = window.logged();
-    assert!(
-        logged.contains("the connection to the terminal server ended")
-            && logged.contains("lost the terminal server, so its windows close")
-            && logged.contains("Connection refused"),
-        "{}",
-        logged
-    );
+    let gave_up = logged.contains("the connection to the terminal server ended")
+        && logged.contains("lost the terminal server, so its windows close")
+        && (logged.contains("Connection refused")
+            || logged
+                .contains("the connection made again ended before the server said which it is"));
+    let attach_failed =
+        logged.contains("the connection to the server failed") && logged.contains("; terminating");
+    assert!(gave_up || attach_failed, "{}", logged);
 }
 
 /// A server paused for longer than a command waits on one, with a window's
