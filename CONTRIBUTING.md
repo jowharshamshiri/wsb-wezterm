@@ -123,6 +123,11 @@ match expectations](https://github.com/wezterm/wezterm/blob/fd532a8c2fb3b5659359
 Please also make a point of adding comments to your tests to help
 clarify the intent of the test!
 
+This repository holds no definitions of test machines. The plans and scripts
+that build wsb-wezterm and run its tests on clean Linux and Windows guests are
+kept outside it, with the build that packages wsb-wezterm, and take the
+commit they test from here.
+
 ### Keep the workspace free of warnings
 
 ```console
