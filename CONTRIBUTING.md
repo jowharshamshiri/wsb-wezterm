@@ -123,6 +123,17 @@ match expectations](https://github.com/wezterm/wezterm/blob/fd532a8c2fb3b5659359
 Please also make a point of adding comments to your tests to help
 clarify the intent of the test!
 
+### Keep the workspace free of warnings
+
+```console
+$ ci/check-warnings.sh
+```
+
+fails on any warning `rustc` gives in the workspace, its tests included, on
+the platform you run it on. Fix the cause. Where only some platforms need
+code that others warn about, put the `#[allow(...)]` or `#[cfg(...)]` on the
+item that needs it.
+
 ### Testing in a NixOS VM
 
 If you need to test wsb-wezterm in a clean desktop environment (e.g. to reproduce a
@@ -292,5 +303,5 @@ formatted otherwise the continuous integration system will fail your build:
 $ rustup component add rustfmt-preview          # you only need to do this once
 $ cargo test --all
 $ cargo fmt --all
+$ ci/check-warnings.sh
 ```
-

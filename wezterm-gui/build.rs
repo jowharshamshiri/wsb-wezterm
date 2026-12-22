@@ -1,3 +1,6 @@
+// Suppress warnings about `anyhow` going unused; the uses are target-specific.
+use anyhow as _;
+
 /// The folder cargo puts this profile's programs in, wherever the target directory is: in the
 /// checkout's `target`, or wherever `CARGO_TARGET_DIR`, `build.target-dir` or a cargo wrapper put
 /// it, with or without `--target`. Cargo gives the build script `OUT_DIR` inside that folder's

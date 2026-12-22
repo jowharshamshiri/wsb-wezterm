@@ -9,4 +9,6 @@ documentation = "https://docs.rs/wezterm-uds"
 
 [dependencies]
 async-io.workspace = true
+
+[target."cfg(windows)".dependencies]
 uds_windows.workspace = true
