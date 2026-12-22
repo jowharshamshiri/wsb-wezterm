@@ -6,6 +6,9 @@
 #![allow(clippy::unreadable_literal)]
 #![allow(clippy::upper_case_acronyms)]
 
+// build.rs compiles HarfBuzz against the FreeType this crate builds, and links it.
+use freetype as _;
+
 pub type hb_bool_t = ::std::os::raw::c_int;
 pub type hb_codepoint_t = u32;
 pub type hb_position_t = i32;

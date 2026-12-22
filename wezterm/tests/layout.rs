@@ -974,7 +974,7 @@ fn assert_panes_sized_as_placed(server: &Server, pane: u64) {
         let size = &listed
             .iter()
             .find(|pane| pane["pane_id"] == json!(id))
-            .unwrap_or_else(|| panic!("list has no pane {id}: {listed:?}"))["size"];
+            .unwrap_or_else(|| panic!("list has no pane {}: {:?}", id, listed))["size"];
         assert_eq!(
             (size["cols"].as_u64(), size["rows"].as_u64()),
             (Some(cols), Some(rows)),

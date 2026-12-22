@@ -527,13 +527,13 @@ impl WebGpuState {
         })
     }
 
-    #[allow(unused_mut)]
     /// The largest width or height of a surface the GPU can draw: that
     /// of its largest texture.
     pub fn max_surface_dimension(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
     }
 
+    #[allow(unused_mut)]
     pub fn resize(&self, mut dims: Dimensions) {
         // During a live resize on Windows, the Dimensions that we're processing may be
         // lagging behind the true client size. We have to take the very latest value

@@ -27,3 +27,7 @@ pub use sftp::*;
 pub use camino::{Utf8Path, Utf8PathBuf};
 pub use filedescriptor::FileDescriptor;
 pub use portable_pty::{Child, ChildKiller, MasterPty, PtySize};
+
+// It holds the one choice of a vendored OpenSSL for every crate, this one's
+// libraries included; nothing here calls it.
+use async_ossl as _;

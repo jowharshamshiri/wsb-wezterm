@@ -8,6 +8,9 @@ bindgen bindings.h -o src/lib.rs \
   --raw-line "#![allow(non_upper_case_globals)]" \
   --raw-line "#![allow(clippy::unreadable_literal)]" \
   --raw-line "#![allow(clippy::upper_case_acronyms)]" \
+  --raw-line "" \
+  --raw-line "// build.rs compiles HarfBuzz against the FreeType this crate builds, and links it." \
+  --raw-line "use freetype as _;" \
   --default-enum-style rust \
   --generate=functions,types,vars \
   --allowlist-function="hb_.*" \
