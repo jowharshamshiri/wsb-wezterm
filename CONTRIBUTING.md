@@ -181,7 +181,8 @@ that lists them, and makes the Debian package from the Linux archives. The relea
 written there too. What a release needs from this repository is `wezterm-dist`:
 
 ```bash
-cargo run --locked -p wezterm-dist -- release --platform linux-x86_64 --out-dir out/dist
+cargo run --locked -p wezterm-dist -- release --platform linux-x86_64 \
+    --notices THIRD-PARTY-NOTICES --out-dir out/dist
 ```
 
 It builds the programs for the platform it runs on (`linux-x86_64`, `darwin-arm64`; Linux on
@@ -190,11 +191,15 @@ five variables
 `wezterm-release/release_line.rs` names, and writes `wsb-wezterm-<version>-<platform>.tar.gz`,
 named by `version.txt`. On Linux its one directory `wsb-wezterm/` holds `wsb-wezterm`,
 `wsb-wezterm-gui`, `wsb-wezterm-mux-server`, `wsb-wezterm-strip-ansi-escapes`,
-`open-wsb-wezterm-here`, `LICENSE.md`, and under `share/` and `etc/` what a package puts in the
+`open-wsb-wezterm-here`, `LICENSE.md`, `THIRD-PARTY-NOTICES`, and under `share/` and `etc/` what a package puts in the
 system's places: the desktop entry, the icon, the app's metadata, the file manager's extension,
 the completions, the shell integration and the terminfo source. On macOS it is
 `wsb-wezterm.app`, built for macOS 11 or later, with the terminfo entry compiled into it, as
-built: whoever publishes it signs it before it is published ([below](#signing-the-macos-app)). It
+built, and `LICENSE.md` and `THIRD-PARTY-NOTICES` in `Contents/Resources/`: whoever publishes it
+signs it before it is published ([below](#signing-the-macos-app)). `--notices` names the file
+holding the notices of the third-party software the programs are built from on that platform (each
+crate compiled, the C libraries in `deps/`, the fonts): the release makes them from `Cargo.lock` and
+this tree, and no archive is made without them. It
 stops, saying why, unless the release line is given whole and `wsb-wezterm` carries it, no
 program carries a path of the machine it was built on, `wsb-wezterm --version` names the
 version, and `wsb-wezterm --build-info` names the version, the release line and the commit the

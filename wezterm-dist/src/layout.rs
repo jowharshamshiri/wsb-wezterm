@@ -120,6 +120,26 @@ pub const MACOS_FILES: &[(&str, &str, bool)] = &[
     ("Contents/Resources/LICENSE.md", "LICENSE.md", false),
 ];
 
+/// What a set carries the notices of the third-party software its programs are built from as.
+/// They differ by platform, so they are given to each release, not kept in the repository.
+pub const NOTICES: &str = "THIRD-PARTY-NOTICES";
+
+/// The third-party notices a release for `platform` is given, `from` a file holding them, where
+/// its set holds them: beside its licence. A release without them is not made.
+pub fn notices(platform: &str, from: &Path) -> Result<Entry> {
+    let text = std::fs::read_to_string(from)
+        .map_err(|e| format!("cannot read the notices {}: {}", from.display(), e))?;
+    if text.trim().is_empty() {
+        return Err(format!("the notices {} are empty", from.display()));
+    }
+    let name = if platform.starts_with("darwin-") {
+        format!("Contents/Resources/{}", NOTICES)
+    } else {
+        NOTICES.to_string()
+    };
+    Ok(entry(&name, from.to_path_buf(), false))
+}
+
 /// Where the set holds `program`, for `platform`.
 pub fn program_place(platform: &str, program: &str) -> String {
     match wezterm_release::program_in_root(platform).rsplit_once('/') {
@@ -268,6 +288,34 @@ mod tests {
         assert!(names.contains(&"Contents/Resources/terminfo/77/wsb-wezterm"));
         let e = set("darwin-arm64", &repository(), &built(dir.path()), None).unwrap_err();
         assert!(e.contains("compiled terminfo"), "{}", e);
+    }
+
+    /// A set carries the notices it is given beside its licence, and is not made of none.
+    #[test]
+    fn missing_or_empty_notices_are_refused_naming_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let given = dir.path().join("made-notices");
+        let e = notices("linux-x86_64", &given).unwrap_err();
+        assert!(e.contains("made-notices"), "{}", e);
+        std::fs::write(&given, "\n").unwrap();
+        let e = notices("linux-x86_64", &given).unwrap_err();
+        assert!(e.contains("are empty"), "{}", e);
+        std::fs::write(&given, "crates and their licences\n").unwrap();
+        for (platform, name, licence, files) in [
+            ("linux-x86_64", NOTICES, "LICENSE.md", LINUX_FILES),
+            (
+                "darwin-arm64",
+                "Contents/Resources/THIRD-PARTY-NOTICES",
+                "Contents/Resources/LICENSE.md",
+                MACOS_FILES,
+            ),
+        ] {
+            assert_eq!(
+                notices(platform, &given).unwrap(),
+                entry(name, given.clone(), false)
+            );
+            assert!(files.iter().any(|(at, _, _)| *at == licence), "{}", licence);
+        }
     }
 
     /// A file of the repository that is missing stops the release, naming it.

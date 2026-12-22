@@ -4,8 +4,10 @@
 //! installed set: the folder `wsb-wezterm/` on Linux, holding the programs and what a package
 //! puts in the system's places, and the bundle `wsb-wezterm.app/` on macOS.
 //!
-//! `wsb-wezterm-dist release --platform <platform> --out-dir <dir>` makes one archive, on a
-//! machine of that platform, and prints its path. The build is given its release line, which
+//! `wsb-wezterm-dist release --platform <platform> --notices <file> --out-dir <dir>` makes one
+//! archive, on a machine of that platform, and prints its path. The set carries the notices of
+//! the third-party software the programs are built from: they are made for that platform by
+//! whoever makes the release, and an archive is never made without them. The build is given its release line, which
 //! wezterm-release bakes into `wsb-wezterm`, and which names the build by version.txt; an
 //! archive is never made without one. It is built from exactly a commit, which `wsb-wezterm
 //! --build-info` names: the checkout's own, clean, or, for a tree with no git metadata of its
@@ -38,9 +40,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
         Some("release") => {
-            release_args(&args[1..]).and_then(|(platform, out_dir)| release(&platform, &out_dir))
+            release_args(&args[1..]).and_then(|a| release(&a.platform, &a.notices, &a.out_dir))
         }
-        _ => Err("usage: wsb-wezterm-dist release --platform <platform> --out-dir <dir>".into()),
+        _ => Err(
+            "usage: wsb-wezterm-dist release --platform <platform> --notices <file> --out-dir <dir>"
+                .into(),
+        ),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -51,12 +56,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn release_args(args: &[String]) -> Result<(String, PathBuf)> {
-    let (mut platform, mut out_dir) = (None, None);
+/// What `release` is given.
+#[derive(Debug, PartialEq)]
+struct ReleaseArgs {
+    platform: String,
+    notices: PathBuf,
+    out_dir: PathBuf,
+}
+
+fn release_args(args: &[String]) -> Result<ReleaseArgs> {
+    let (mut platform, mut notices, mut out_dir) = (None, None, None);
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let slot = match flag.as_str() {
             "--platform" => &mut platform,
+            "--notices" => &mut notices,
             "--out-dir" => &mut out_dir,
             other => return Err(format!("unknown argument {:?}", other)),
         };
@@ -69,10 +83,11 @@ fn release_args(args: &[String]) -> Result<(String, PathBuf)> {
                 .clone(),
         );
     }
-    Ok((
-        platform.ok_or("release takes --platform")?,
-        PathBuf::from(out_dir.ok_or("release takes --out-dir")?),
-    ))
+    Ok(ReleaseArgs {
+        platform: platform.ok_or("release takes --platform")?,
+        notices: PathBuf::from(notices.ok_or("release takes --notices")?),
+        out_dir: PathBuf::from(out_dir.ok_or("release takes --out-dir")?),
+    })
 }
 
 /// The repository: the folder above this tool.
@@ -121,13 +136,14 @@ fn built_here(platform: &str) -> Result<()> {
     }
 }
 
-fn release(platform: &str, out_dir: &Path) -> Result<()> {
+fn release(platform: &str, notices: &Path, out_dir: &Path) -> Result<()> {
     built_here(platform)?;
     let repo = repository()?;
     let version = build::version(&repo)?;
     // Before the build, which takes long: an archive without them is not made.
     let line = release_line(&|name| std::env::var(name).ok())?;
     let commit = build::source_commit(&repo, &|name| std::env::var(name).ok())?;
+    let notices = layout::notices(platform, notices)?;
     let macos = platform.starts_with("darwin-");
     let floor = if macos {
         // macOS 11 is the first macOS on Apple silicon, the one macOS platform released.
@@ -145,12 +161,13 @@ fn release(platform: &str, out_dir: &Path) -> Result<()> {
         build::compile_terminfo(&repo, &terminfo)?;
     }
     let made = (|| {
-        let entries = layout::set(
+        let mut entries = layout::set(
             platform,
             &repo,
             &built.programs,
             macos.then_some(terminfo.as_path()),
         )?;
+        entries.push(notices);
         let out = out_dir.join(archive::name(&version, platform));
         archive::write(&entries, platform, &out)?;
         Ok::<PathBuf, String>(out)
@@ -208,11 +225,27 @@ mod tests {
     }
 
     #[test]
-    fn release_takes_a_platform_and_an_out_dir_once_each() {
+    fn release_takes_a_platform_notices_and_an_out_dir_once_each() {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            release_args(&args(&["--platform", "linux-x86_64", "--out-dir", "o"])).unwrap(),
-            ("linux-x86_64".to_string(), PathBuf::from("o"))
+            release_args(&args(&[
+                "--platform",
+                "linux-x86_64",
+                "--notices",
+                "n",
+                "--out-dir",
+                "o"
+            ]))
+            .unwrap(),
+            ReleaseArgs {
+                platform: "linux-x86_64".to_string(),
+                notices: PathBuf::from("n"),
+                out_dir: PathBuf::from("o"),
+            }
+        );
+        assert_eq!(
+            release_args(&args(&["--platform", "linux-x86_64", "--out-dir", "o"])).unwrap_err(),
+            "release takes --notices"
         );
         assert_eq!(
             release_args(&args(&["--out-dir", "o"])).unwrap_err(),
