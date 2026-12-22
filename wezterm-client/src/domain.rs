@@ -1069,7 +1069,7 @@ impl Domain for ClientDomain {
             size,
             config::identity::NAME,
         ));
-        let tab = Arc::new(Tab::new(&size));
+        let tab = inner.mirror_tab(result.tab_id, &size);
         tab.assign_pane(&pane);
         inner.remove_old_tab_mapping(result.tab_id);
         inner.record_remote_to_local_tab_mapping(result.tab_id, tab.tab_id());

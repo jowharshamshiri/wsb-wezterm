@@ -745,3 +745,108 @@ fn a_window_of_its_screens_size_whose_font_grows_gives_its_tab_the_cells_it_then
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// Resizes the X window `id` to `width` x `height` pixels and waits until
+/// each of `panes`' tabs has `cols` or more columns and `rows` or more rows,
+/// all of one size: the size a window gives the tabs it shows.
+fn resize_and_expect(
+    display: &str,
+    server: &Server,
+    window: &common::Window,
+    id: &str,
+    (width, height): (u64, u64),
+    panes: &[u64],
+    (cols, rows): (u64, u64),
+) {
+    xdotool(
+        display,
+        &["windowsize", id, &width.to_string(), &height.to_string()],
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let tabs: Vec<Value> = panes.iter().map(|&pane| layout(server, pane)).collect();
+        let sizes: Vec<(u64, u64)> = tabs
+            .iter()
+            .map(|tab| (tab["cols"].as_u64().unwrap(), tab["rows"].as_u64().unwrap()))
+            .collect();
+        if sizes
+            .iter()
+            .all(|&size| size == sizes[0] && size.0 >= cols && size.1 >= rows)
+        {
+            tabs.iter().for_each(assert_fills);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window is {:?} pixels, and the tabs of its panes {:?} are {:?} cells; the GUI logged: {}",
+            geometry(display, id),
+            panes,
+            sizes,
+            window.logged()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_tab_and_a_window_opened_from_a_window_take_its_size_as_it_is_resized() {
+    let display = display();
+    let server = Server::sized(80, 24, &["cat"]);
+    let window = server.window(&display, 80, 24);
+    // A key opens a tab beside the window's own only once the window shows it.
+    let gui = wait_for("the window showing the pane", ATTACH, || {
+        shows_pane(&window, 0)
+            .then(|| windows(&server).pop())
+            .flatten()
+    });
+    let first = window_of(&display, &gui);
+    // The pane the server opened when the window asked it for one.
+    let opened = |key: &str, known: &[u64]| {
+        let what = format!("the server opened a pane for the window's {key}");
+        wait_for(&what, WAIT, || {
+            server
+                .panes()
+                .iter()
+                .map(|pane| pane["pane_id"].as_u64().unwrap())
+                .find(|pane| !known.contains(pane))
+        })
+    };
+
+    // A tab opened by the window's own key, beside one the server had.
+    xdotool(&display, &["windowfocus", "--sync", &first]);
+    xdotool(&display, &["key", "--window", &first, "ctrl+shift+t"]);
+    let tab = opened("ctrl+shift+t", &[0]);
+    resize_and_expect(
+        &display,
+        &server,
+        &window,
+        &first,
+        (1200, 800),
+        &[0, tab],
+        (90, 30),
+    );
+
+    // A window opened by the window's own key.
+    xdotool(&display, &["key", "--window", &first, "ctrl+shift+n"]);
+    let pane = opened("ctrl+shift+n", &[0, tab]);
+    let second = wait_for("the GUI shows the window it opened", ATTACH, || {
+        shown_windows(&display, &gui)
+            .into_iter()
+            .find(|id| *id != first)
+    });
+    let before = layout(&server, pane);
+    let (cols, rows) = (
+        before["cols"].as_u64().unwrap(),
+        before["rows"].as_u64().unwrap(),
+    );
+    let (width, height) = geometry(&display, &second);
+    resize_and_expect(
+        &display,
+        &server,
+        &window,
+        &second,
+        (width + 200, height + 150),
+        &[pane],
+        (cols + 5, rows + 3),
+    );
+}
