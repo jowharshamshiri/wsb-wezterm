@@ -1,7 +1,10 @@
 use anyhow::{anyhow, Context as _};
 use config::{create_user_owned_dirs, UnixDomain};
 use promise::spawn::spawn_into_main_thread;
-use wezterm_uds::UnixListener;
+use std::path::Path;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+use wezterm_uds::{UnixListener, UnixStream};
 
 pub struct LocalListener {
     listener: UnixListener,
@@ -38,6 +41,31 @@ impl LocalListener {
     }
 }
 
+/// The file beside the sockets of a folder that a server locks while it
+/// takes one of them.
+const LISTEN_LOCK: &str = "listen.lock";
+
+/// How long a connection to a socket may take before its listener is taken for
+/// one too busy to accept: connecting to a local socket waits only while the
+/// listener's queue of connections is full.
+const BUSY_LISTENER: Duration = Duration::from_secs(5);
+
+/// Refuse a socket another process listens on: removing it would leave that
+/// process running with everything in it, and no way to reach it. A socket
+/// left behind by a process that has ended refuses connections.
+fn refuse_live_socket(sock_path: &Path) -> anyhow::Result<()> {
+    let (sent, connected) = channel();
+    let path = sock_path.to_path_buf();
+    std::thread::spawn(move || sent.send(UnixStream::connect(path).is_ok()));
+    if matches!(connected.recv_timeout(BUSY_LISTENER), Ok(false)) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "another process is listening on {}, so this one does not take it",
+        sock_path.display()
+    )
+}
+
 /// Take care when setting up the listener socket;
 /// we need to be sure that the directory that we create it in
 /// is owned by the user and has appropriate file permissions
@@ -72,6 +100,19 @@ fn safely_create_sock_path(unix_dom: &UnixDomain) -> anyhow::Result<UnixListener
             }
         }
     }
+
+    // Held until the listener is bound, so of two servers starting on one
+    // path the second sees the first listen, and never removes its socket.
+    let lock_path = sock_dir.join(LISTEN_LOCK);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("locking {}", lock_path.display()))?;
+    refuse_live_socket(sock_path)?;
 
     // We want to remove the socket if it exists.
     // However, on windows, we can't tell if the unix domain socket

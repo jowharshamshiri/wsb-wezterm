@@ -2,7 +2,8 @@
 //! it was given in a pane of its own whatever its `mux-startup` event opened,
 //! and names that pane (`wsb-wezterm cli startup`); a stop that arrives while
 //! it is starting waits for the panes it is opening, closes them as any stop
-//! does, and opens no pane after it. `cargo build -p wezterm-mux-server`
+//! does, and opens no pane after it. A server never takes the socket of one
+//! that is alive. `cargo build -p wezterm-mux-server`
 //! first.
 #![cfg(unix)]
 
@@ -267,5 +268,74 @@ fn a_server_stopped_while_it_opens_its_first_pane_closes_it_keeping_its_end() {
     assert!(
         !given.exists(),
         "the program the server was given ran though the server was stopped before it opened it"
+    );
+}
+
+#[test]
+fn a_second_server_leaves_the_socket_of_one_that_is_alive() {
+    let marks = marks();
+    let server = Server::start();
+    let before = server.panes();
+    let said = marks.path().join("said");
+    let mut second = server
+        .another()
+        .stderr(std::fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let status = loop {
+        if let Some(status) = second.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            second.kill().unwrap();
+            second.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let said = std::fs::read_to_string(&said).unwrap();
+    let status = status.unwrap_or_else(|| panic!("the second server ran on: {}", said));
+    assert!(!status.success(), "{}", said);
+    assert!(
+        said.contains(&format!(
+            "another process is listening on {}",
+            server.socket().display()
+        )),
+        "{}",
+        said
+    );
+    assert_eq!(
+        server.panes(),
+        before,
+        "the first server is still the one its socket reaches"
+    );
+}
+
+#[test]
+fn a_server_takes_the_socket_one_that_was_killed_left_behind() {
+    let mut server = Server::start();
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    assert!(server.socket().exists(), "a killed server leaves its socket");
+    let mut next = server.another().spawn().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let answered = loop {
+        let listed = server
+            .wezterm()
+            .args(["cli", "--no-auto-start", "list"])
+            .output()
+            .unwrap();
+        if listed.status.success() || Instant::now() > deadline {
+            break listed;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    next.kill().unwrap();
+    next.wait().unwrap();
+    assert!(
+        answered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&answered.stderr)
     );
 }

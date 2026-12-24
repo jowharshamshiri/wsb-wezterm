@@ -95,6 +95,16 @@ impl Server {
         }
     }
 
+    /// Another server of this one's configuration, so for this one's socket.
+    pub fn another(&self) -> Command {
+        let server =
+            Path::new(env!("CARGO_BIN_EXE_wsb-wezterm")).with_file_name("wsb-wezterm-mux-server");
+        let mut command = Command::new(server);
+        command.arg("--config-file").arg(&self.config);
+        Self::environment(&mut command, self.dir.path(), &self.socket, &self.config);
+        command
+    }
+
     fn environment<'a>(
         command: &'a mut Command,
         dir: &Path,
