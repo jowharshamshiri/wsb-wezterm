@@ -415,14 +415,35 @@ impl Pane for LocalPane {
     }
 
     fn resize(&self, size: TerminalSize) -> Result<(), Error> {
-        self.pty.lock().resize(PtySize {
+        let pty_size = PtySize {
             rows: size.rows.try_into()?,
             cols: size.cols.try_into()?,
             pixel_width: size.pixel_width.try_into()?,
             pixel_height: size.pixel_height.try_into()?,
-        })?;
-        self.terminal.lock().resize(size);
-        Ok(())
+        };
+
+        // The terminal has its new size before the program can know of it:
+        // what a program draws for a size never reaches a terminal of the
+        // size before, which would cut it, or move its rows as it is resized,
+        // with nothing to tell the program to draw again. What it drew for
+        // the size before may reach the terminal at the new one; it hears of
+        // its new size after that, and draws again.
+        //
+        // The terminal's lock is not held while the pty is resized: the pty
+        // of a tmux pane takes its pane's lock, which tmux's reader holds
+        // while it writes the pane's output, and that write can wait for
+        // this pane's parser, which needs the terminal.
+        let before = {
+            let mut terminal = self.terminal.lock();
+            let before = terminal.get_size();
+            terminal.resize(size);
+            before
+        };
+        let resized = self.pty.lock().resize(pty_size);
+        if resized.is_err() {
+            self.terminal.lock().resize(before);
+        }
+        resized
     }
 
     fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
@@ -1164,5 +1185,206 @@ impl Drop for LocalPane {
         if let ProcessState::Running { signaller, .. } = &mut *self.process.lock() {
             let _ = signaller.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use std::sync::{OnceLock, Weak};
+
+    #[derive(Debug)]
+    struct TestTermConfig;
+
+    impl TerminalConfiguration for TestTermConfig {
+        fn color_palette(&self) -> ColorPalette {
+            ColorPalette::default()
+        }
+    }
+
+    /// A program that runs until the test ends.
+    #[derive(Debug)]
+    struct RunningChild;
+
+    impl Child for RunningChild {
+        fn try_wait(&mut self) -> IoResult<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> IoResult<ExitStatus> {
+            loop {
+                std::thread::park();
+            }
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+
+        #[cfg(windows)]
+        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+            None
+        }
+    }
+
+    impl ChildKiller for RunningChild {
+        fn kill(&mut self) -> IoResult<()> {
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(RunningChild)
+        }
+    }
+
+    /// The pty of a full screen program that is as quick as one can be: it
+    /// draws its whole screen for the size it is given, and the terminal has
+    /// parsed that, before `resize` returns. It draws once for each size, as
+    /// a program does that is told of a size once.
+    struct QuickProgramPty {
+        pane: OnceLock<Weak<LocalPane>>,
+        /// Refuse sizes with more columns than this
+        max_cols: u16,
+    }
+
+    impl MasterPty for QuickProgramPty {
+        fn resize(&self, size: PtySize) -> Result<(), Error> {
+            anyhow::ensure!(size.cols <= self.max_cols, "too many columns");
+            let pane = self.pane.get().unwrap().upgrade().unwrap();
+            draw(&pane, size.cols as usize, size.rows as usize);
+            Ok(())
+        }
+
+        fn get_size(&self) -> Result<PtySize, Error> {
+            anyhow::bail!("not asked by this test")
+        }
+
+        fn try_clone_reader(&self) -> Result<Box<dyn std::io::Read + Send>, Error> {
+            anyhow::bail!("not asked by this test")
+        }
+
+        fn take_writer(&self) -> Result<Box<dyn Write + Send>, Error> {
+            anyhow::bail!("not asked by this test")
+        }
+
+        #[cfg(unix)]
+        fn process_group_leader(&self) -> Option<libc::pid_t> {
+            None
+        }
+
+        #[cfg(unix)]
+        fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+            None
+        }
+
+        #[cfg(unix)]
+        fn tty_name(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+    }
+
+    /// Each row of a screen drawn for a size: one letter, from edge to edge.
+    fn rows_drawn(cols: usize, rows: usize) -> Vec<String> {
+        (0..rows)
+            .map(|row| ((b'a' + (row % 26) as u8) as char).to_string().repeat(cols))
+            .collect()
+    }
+
+    fn print(pane: &LocalPane, text: &str) {
+        let mut actions = vec![];
+        termwiz::escape::parser::Parser::new()
+            .parse(text.as_bytes(), |action| actions.push(action));
+        pane.perform_actions(actions);
+    }
+
+    fn draw(pane: &LocalPane, cols: usize, rows: usize) {
+        for (row, text) in rows_drawn(cols, rows).iter().enumerate() {
+            print(pane, &format!("\x1b[{};1H{}", row + 1, text));
+        }
+    }
+
+    fn rows_shown(pane: &LocalPane) -> Vec<String> {
+        let dims = pane.get_dimensions();
+        let top = dims.physical_top;
+        let (_, lines) = pane.get_lines(top..top + dims.viewport_rows as StableRowIndex);
+        lines
+            .iter()
+            .map(|line| line.as_str().trim_end().to_string())
+            .collect()
+    }
+
+    fn size(cols: usize, rows: usize) -> TerminalSize {
+        TerminalSize {
+            cols,
+            rows,
+            ..Default::default()
+        }
+    }
+
+    /// A pane showing the whole screen its program drew for `cols` x `rows`,
+    /// on the alternate screen with autowrap off
+    fn quick_program(cols: usize, rows: usize, max_cols: u16) -> Arc<LocalPane> {
+        let pane = Arc::new(LocalPane::new(
+            0,
+            Terminal::new(
+                size(cols, rows),
+                Arc::new(TestTermConfig),
+                "test",
+                "0",
+                Box::new(std::io::sink()),
+            ),
+            Box::new(RunningChild),
+            Box::new(QuickProgramPty {
+                pane: OnceLock::new(),
+                max_cols,
+            }),
+            Box::new(std::io::sink()),
+            0,
+            "test".to_string(),
+        ));
+        pane.pty
+            .lock()
+            .downcast_ref::<QuickProgramPty>()
+            .unwrap()
+            .pane
+            .set(Arc::downgrade(&pane))
+            .unwrap();
+        print(&pane, "\x1b[?1049h\x1b[?7l");
+        draw(&pane, cols, rows);
+        assert_eq!(rows_shown(&pane), rows_drawn(cols, rows));
+        pane
+    }
+
+    fn assert_shown_whole_once_resized(from: (usize, usize), to: (usize, usize)) {
+        let pane = quick_program(from.0, from.1, u16::MAX);
+        pane.resize(size(to.0, to.1)).unwrap();
+        assert_eq!(
+            rows_shown(&pane),
+            rows_drawn(to.0, to.1),
+            "resized from {from:?} to {to:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_draws_at_once_is_shown_whole_in_a_pane_that_grew() {
+        assert_shown_whole_once_resized((40, 20), (53, 44));
+        assert_shown_whole_once_resized((40, 44), (60, 44));
+        assert_shown_whole_once_resized((60, 20), (60, 44));
+    }
+
+    #[test]
+    fn a_program_that_draws_at_once_is_shown_whole_in_a_pane_that_shrank() {
+        assert_shown_whole_once_resized((60, 44), (60, 30));
+        assert_shown_whole_once_resized((53, 44), (40, 20));
+        assert_shown_whole_once_resized((60, 44), (40, 44));
+    }
+
+    #[test]
+    fn a_size_the_pty_refuses_leaves_the_terminal_its_size() {
+        let pane = quick_program(40, 20, 50);
+        assert!(pane.resize(size(60, 30)).is_err());
+        let dims = pane.get_dimensions();
+        assert_eq!((dims.cols, dims.viewport_rows), (40, 20));
+        assert_eq!(rows_shown(&pane), rows_drawn(40, 20));
     }
 }
