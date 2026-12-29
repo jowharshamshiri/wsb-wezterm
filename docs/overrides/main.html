@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block announce %}
+  <strong>wsb-wezterm is a fork of <a href="https://wezterm.org/">WezTerm</a></strong>, by Wez Furlong, and not WezTerm itself.
+  {% if page and page.in_wezterm and page.changed %}
+    The fork changed part of what this page describes: see <a href="{{ page.in_wezterm }}">WezTerm's page</a> and
+  {% elif page and page.in_wezterm %}
+    This page is WezTerm's: see <a href="{{ page.in_wezterm }}">it at wezterm.org</a>, and
+  {% elif page %}
+    This page is the fork's own: see
+  {% else %}
+    See
+  {% endif %}
+  <a href="{{ 'changes.html' | url }}">what the fork changes</a>.
+{% endblock %}

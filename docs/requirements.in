@@ -1,0 +1,6 @@
+# What builds the documentation. requirements.txt holds each at one version, with its hashes:
+#   uv pip compile --universal --python-version 3.11 --generate-hashes --output-file docs/requirements.txt docs/requirements.in
+mkdocs-material
+mkdocs-macros-plugin
+mkdocs-include-markdown-plugin
+mkdocs-exclude

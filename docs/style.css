@@ -12,3 +12,9 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+
+/* What says on every page that this is a fork, readable on the banner's black. */
+.md-banner a {
+  color: inherit;
+  text-decoration: underline;
+}

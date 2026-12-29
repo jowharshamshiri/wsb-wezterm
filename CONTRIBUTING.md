@@ -21,7 +21,12 @@ $ ci/build-docs.sh serve
 ```
 And then click on the URL that it prints out after it has performed the first build.
 
-Any arguments passed to `build-docs.sh` are passed down to the underlying `mkdocs` utility.
+It needs `uv`, which installs the packages `docs/requirements.txt` pins in an environment of their
+own, and `gelatyx`, which it installs to format the Lua in the pages.
+`ci/make-docs-site.sh build DIRECTORY` builds the site alone, without changing a page.
+
+Every page says that this is a fork and leads to the page of the same name at wezterm.org, and a page
+the fork did not change names that one as its canonical address (`mkdocs_fork.py`).
 
 Look at [mkdocs serve](https://www.mkdocs.org/user-guide/cli/#mkdocs-serve) for more information on additional parameters.
 

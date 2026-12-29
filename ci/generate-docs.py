@@ -327,6 +327,7 @@ TOC = [
         "wsb-wezterm",
         "index.md",
         children=[
+            Page("Changes from WezTerm", "changes.md"),
             Page("Features", "features.md"),
             Page("Scrollback", "scrollback.md"),
             Page("Quick Select Mode", "quickselect.md"),

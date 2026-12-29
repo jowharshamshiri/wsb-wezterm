@@ -8,6 +8,9 @@ and Wez Furlong's copyright notice, which cover this code as they cover WezTerm'
 WezTerm's own documentation is at <https://wezterm.org/>, and its release
 history at <https://wezterm.org/changelog.html>.
 
+The fork's documentation is at <https://docs.bahramj.com/wsb-wezterm/>: WezTerm's,
+with what the fork changes in it.
+
 ## Names
 
 wsb-wezterm goes by its own names, so that it never takes the place of a WezTerm

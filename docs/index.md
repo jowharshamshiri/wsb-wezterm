@@ -7,6 +7,9 @@ hide:
 
 ![Screenshot](screenshots/wezterm-vday-screenshot.png)
 
+WezTerm's own documentation is at [wezterm.org](https://wezterm.org/). The fork's
+is the same, but for what the fork changes: [Changes from WezTerm](changes.md) lists it.
+
 [Installation :material-tray-arrow-down:](installation.md){ .md-button }
 
 ## Features

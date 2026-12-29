@@ -1,6 +1,7 @@
 copyright: WezTerm is Copyright &copy; 2018-Present Wez Furlong; wsb-wezterm is a fork of WezTerm
 use_directory_urls: false
 site_name: wsb-wezterm
+site_url: https://docs.bahramj.com/wsb-wezterm/
 site_description: wsb-wezterm, a fork of WezTerm
 repo_url: https://github.com/jowharshamshiri/wsb-wezterm
 repo_name: jowharshamshiri/wsb-wezterm
@@ -47,6 +48,8 @@ theme:
     - search.share
     - search.suggest
     - toc.follow
+hooks:
+  - mkdocs_fork.py
 plugins:
   - include-markdown
   - macros:
@@ -67,6 +70,8 @@ plugins:
         - "build.sh"
         - "SUMMARY.md"
         - "book.toml"
+        - "requirements.in"
+        - "requirements.txt"
         - "overrides/**"
 
 exclude_docs: |
@@ -77,6 +82,8 @@ exclude_docs: |
   build.sh
   SUMMARY.md
   book.toml
+  requirements.in
+  requirements.txt
   overrides/**
 
 not_in_nav: |
@@ -123,12 +130,3 @@ markdown_extensions:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
-
-extra:
-  social:
-    - icon: fontawesome/brands/github
-      link: https://github.com/wezterm/wezterm
-    - icon: fontawesome/brands/mastodon
-      link: https://fosstodon.org/@wez
-    - icon: fontawesome/brands/twitter
-      link: https://twitter.com/wezfurlong
