@@ -2,8 +2,9 @@
 name in its documentation, and which of the two pages is the one search engines are sent to.
 
 A page the fork did not change is WezTerm's, so its canonical address is WezTerm's page. The fork's
-main begins with a commit that holds WezTerm's tree where the fork branched from it: a page is
-unchanged when its source is the one there, but for the names the fork goes by.
+main begins with a commit that holds WezTerm's tree, and each release of WezTerm it takes in is one
+commit; the message of each names WezTerm's commit. What changed from one of these to the next is the
+fork's work, but for the names the fork goes by.
 """
 import re
 import subprocess
@@ -19,7 +20,12 @@ NAMES = (
     ("WsbWezterm", "WezTerm"),
 )
 
-wezterms_sources: dict[str, bytes] = {}
+# The message of a commit that holds, or takes in, a commit of WezTerm's.
+INTAKE = r"wezterm/wezterm@[0-9a-f]\{40\}"
+
+# The sources of the documentation, by their paths in docs/: WezTerm's, those of them the fork
+# changed, and the folders where it added or removed a page.
+wezterms, changed, relisted = set(), set(), set()
 
 
 def git(*arguments, given=None):
@@ -28,46 +34,70 @@ def git(*arguments, given=None):
     ).stdout
 
 
-def base():
-    """The commit that holds WezTerm's tree where the fork branched from it."""
-    if git("rev-parse", "--is-shallow-repository").strip() == b"true":
-        raise SystemExit(
-            "mkdocs_fork: this clone is shallow, and WezTerm's pages are read from the first "
-            "commit of its history: run `git fetch --unshallow`"
-        )
-    commits = git("rev-list", "--max-parents=0", "HEAD").decode().split()
-    if len(commits) != 1 or not git("log", "-1", "--format=%s", commits[0]).startswith(
-        b"WezTerm at wezterm/wezterm@"
-    ):
-        raise SystemExit(
-            "mkdocs_fork: this history does not begin with one commit that holds WezTerm's tree: "
-            "build the docs of the fork's main"
-        )
-    return commits[0]
+def is_source(path):
+    return path.endswith((".md", ".markdown")) or path == "colorschemes/data.json"
 
 
-def on_startup(command, dirty):
-    """Reads the sources of WezTerm's documentation at the fork's base."""
+def sources_at(commit):
+    """The sources a commit holds, in WezTerm's names."""
     entries = []
-    for entry in git("ls-tree", "-r", "-z", base(), "docs").split(b"\0"):
+    for entry in git("ls-tree", "-r", "-z", commit, "docs").split(b"\0"):
         if entry:
             kind, path = entry.split(b"\t", 1)
-            entries.append((path.decode().removeprefix("docs/"), kind.split()[2]))
-    held = git("cat-file", "--batch", given=b"\n".join(blob for _, blob in entries) + b"\n")
-    at = 0
+            path = path.decode().removeprefix("docs/")
+            if is_source(path):
+                entries.append((path, kind.split()[2]))
+    held = git("cat-file", "--batch", given=b"".join(blob + b"\n" for _, blob in entries))
+    sources, at = {}, 0
     for path, _ in entries:
         end = held.index(b"\n", at)
         size = int(held[at:end].split()[2])
-        if path.endswith((".md", ".markdown", ".json")):
-            wezterms_sources[path] = held[end + 1 : end + 1 + size]
+        sources[path] = in_wezterms_names(held[end + 1 : end + 1 + size])
         at = end + 1 + size + 1
+    return sources
+
+
+def sources_here():
+    """The sources in the working tree, in WezTerm's names."""
+    tracked = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "docs")
+    paths = {path.decode().removeprefix("docs/") for path in tracked.split(b"\0") if path}
+    return {
+        path: in_wezterms_names((ROOT / "docs" / path).read_bytes())
+        for path in paths
+        if is_source(path) and (ROOT / "docs" / path).is_file()
+    }
 
 
 def in_wezterms_names(source):
     text = source.decode()
-    for ours, wezterms in NAMES:
-        text = text.replace(ours, wezterms)
+    for ours, theirs in NAMES:
+        text = text.replace(ours, theirs)
     return re.sub(r"\s+", " ", text).lower()
+
+
+def on_startup(command, dirty):
+    """Finds what the fork changed since each commit of WezTerm's it took in, until the next one."""
+    if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise SystemExit(
+            "mkdocs_fork: this clone is shallow, and which pages are WezTerm's is read from the "
+            "whole history: run `git fetch --unshallow`"
+        )
+    intakes = git("log", "--reverse", "--format=%H", f"--grep={INTAKE}", "HEAD").decode().split()
+    first = git("rev-list", "--max-parents=0", "HEAD").decode().split()
+    if intakes[:1] != first:
+        raise SystemExit(
+            "mkdocs_fork: this history does not begin with a commit that holds WezTerm's tree and "
+            "names it as wezterm/wezterm@<commit>: build the docs of the fork's main"
+        )
+    added = set()
+    for start, following in zip(intakes, intakes[1:] + [None]):
+        before = sources_at(start)
+        after = sources_at(f"{following}^") if following else sources_here()
+        wezterms.update(before)
+        added.update(after.keys() - before.keys())
+        changed.update(path for path in before.keys() & after.keys() if before[path] != after[path])
+        relisted.update(path.rpartition("/")[0] for path in before.keys() ^ after.keys())
+    wezterms.difference_update(added)
 
 
 def source_of(path):
@@ -76,16 +106,6 @@ def source_of(path):
         return "colorschemes/data.json"
     beginning = path.removesuffix(".md") + ".markdown"
     return beginning if (ROOT / "docs" / beginning).is_file() else path
-
-
-def lists_other_pages(path, source):
-    """Whether a page lists the pages of its folder, and the fork added or removed one there."""
-    if not source.endswith("/index.markdown"):
-        return False
-    folder = path.removesuffix("index.md")
-    here = {f"{folder}{page.name}" for page in (ROOT / "docs" / folder).glob("*.md")}
-    there = {name for name in wezterms_sources if re.fullmatch(re.escape(folder) + r"[^/]*\.md", name)}
-    return here - {path} != there
 
 
 def on_page_markdown(markdown, page, config, files):
@@ -104,13 +124,13 @@ def on_nav(nav, config, files):
     for page in nav.pages + [file.page for file in files.documentation_pages() if file.page not in nav.pages]:
         path = page.file.src_uri
         source = source_of(path)
-        theirs = wezterms_sources.get(source)
-        page.in_wezterm = WEZTERM + page.file.url if theirs is not None else None
+        # A listing of the pages of its folder is made of them too.
+        listing = source.endswith("/index.markdown")
+        page.in_wezterm = WEZTERM + page.file.url if source in wezterms else None
         page.changed = (
-            theirs is None
-            or lists_other_pages(path, source)
-            or in_wezterms_names(theirs)
-            != in_wezterms_names((ROOT / "docs" / source).read_bytes())
+            source not in wezterms
+            or source in changed
+            or (listing and source.rpartition("/")[0] in relisted)
         )
         page.canonical_url = (
             # The address the host answers at, without the page's .html.
