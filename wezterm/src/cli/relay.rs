@@ -22,6 +22,7 @@
 //! the relay sends what it still holds before it exits, and a request the
 //! multiplexer refused makes it exit with an error.
 
+use crate::cli::get_text;
 use crate::cli::layout::{tab_of_pane, tab_tree, TabLayout};
 use anyhow::{anyhow, bail, Context};
 use clap::Parser;
@@ -1418,25 +1419,7 @@ fn millis_now() -> anyhow::Result<u64> {
 /// The screen of the multiplexer's pane `pane_id` as text, with the escape
 /// sequences that color and style it, as `get-text --escapes` gives it.
 async fn text_of(client: &Client, pane_id: PaneId) -> anyhow::Result<String> {
-    let info = client
-        .get_dimensions(codec::GetPaneRenderableDimensions { pane_id })
-        .await?;
-    let top = info.dimensions.physical_top;
-    let bottom = top + info.dimensions.viewport_rows as StableRowIndex;
-    let screen = top..bottom + 1;
-    let lines = client
-        .get_lines(codec::GetLines {
-            pane_id,
-            lines: vec![screen],
-        })
-        .await?;
-    let lines = lines
-        .lines
-        .extract_data()
-        .0
-        .into_iter()
-        .map(|(_idx, line)| line)
-        .collect();
+    let lines = get_text::lines(client, pane_id, None, None).await?;
     termwiz_funcs::lines_to_escapes(lines)
 }
 

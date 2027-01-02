@@ -492,6 +492,11 @@ impl Screen {
     /// of the scrollback, we'll return the top n rows, but if it goes off
     /// the bottom we'll return the bottom n rows.
     pub fn stable_range(&self, range: &Range<StableRowIndex>) -> Range<PhysRowIndex> {
+        // A range that ends before it starts holds no rows.
+        if range.end <= range.start {
+            let row = self.stable_row_to_phys(range.start).unwrap_or(0);
+            return row..row;
+        }
         let range_len = (range.end - range.start) as usize;
 
         let first = match self.stable_row_to_phys(range.start) {
@@ -504,8 +509,8 @@ impl Screen {
         let last = match self.stable_row_to_phys(range.end.saturating_sub(1)) {
             Some(last) => last,
             None => {
-                let last = self.lines.len() - 1;
-                return last.saturating_sub(range_len)..last + 1;
+                let end = self.lines.len();
+                return end.saturating_sub(range_len)..end;
             }
         };
 

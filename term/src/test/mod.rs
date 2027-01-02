@@ -1378,3 +1378,20 @@ fn test_hyperlinks() {
         Compare::TEXT | Compare::ATTRS,
     );
 }
+
+/// A range of stable rows that goes off the bottom gives as many rows as it has,
+/// the bottom ones, and one that ends before it starts gives none.
+#[test]
+fn a_stable_range_gives_no_more_rows_than_it_has() {
+    let mut term = TestTerm::new(4, 10, 20);
+    term.print("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7");
+    let screen = term.screen();
+    let top = screen.visible_row_to_stable_row(0);
+    assert_eq!(top, 3);
+    assert_eq!(screen.stable_range(&(top..top + 4)), 3..7);
+    assert_eq!(screen.stable_range(&(top..top + 5)), 2..7);
+    assert_eq!(screen.stable_range(&(top + 2..top + 6)), 3..7);
+    assert_eq!(screen.stable_range(&(0..50)), 0..7);
+    assert!(screen.stable_range(&(top + 2..top)).is_empty());
+    assert!(screen.stable_range(&(top..top)).is_empty());
+}

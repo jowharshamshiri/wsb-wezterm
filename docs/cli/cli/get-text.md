@@ -25,6 +25,9 @@ The default capture region is the main terminal screen, not including the scroll
 You may use the `--start-line` and `--end-line` parameters to set the range.
 Both of these accept integer values, where `0` refers to the top of the non-scrollback
 screen area, and negative numbers index backwards into the scrollback.
+Both rows are included. The range holds only rows the pane has: it stops at the first row of
+the scrollback and at the last row of the screen, and a range with none of the pane's rows,
+such as one that ends before it starts, prints nothing.
 
 ## Synopsis
 

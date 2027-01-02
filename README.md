@@ -116,6 +116,10 @@ installed beside it, and the two keep their configuration and state apart:
 - **Moving a divider resizes the panes nested beyond it.** The panes nearest the divider give or take the cells first, and none goes below one cell. WezTerm kept the first pane of a nested split at its size, so dragging a divider into a nested split shrank the pane beyond it to nothing and pushed it past the edge of the tab.
 - **A split with no room is refused before any pane is made or moved, naming the sizes.** `split-pane` checks that both parts and the divider fit before it starts a program or takes a `--move-pane-id` pane out of its tab; a pane moved within its own tab is measured for on the tab without it. WezTerm took the moved pane out of its tab, or started the new program, and only then found "No space for split!": the pane's program ran on in no tab, out of reach of the multiplexer and shown nowhere ([docs](docs/cli/cli/split-pane.md#no-room-for-the-split)).
 
+### Reading a pane
+
+- **`wsb-wezterm cli get-text` gives exactly the rows asked for.** With no range it gives the rows on the pane's screen and no other, and `relay --text-of-panes` the same. A range reaching past the screen stops at its last row, and one that holds no row of the pane prints nothing ([docs](docs/cli/cli/get-text.md)). WezTerm's asks for one row past the screen, and is given two rows from above it whenever the pane has scrollback; a range reaching further past it is given more of them, and an `--end-line` before the `--start-line` ends the multiplexer with every pane in it, which this one's multiplexer withstands from any client.
+
 ### Resizing a pane
 
 - **A full-screen program in a pane that is resized keeps no blank or cut rows.** The multiplexer told a pane's program its new size before the pane's own screen had it. What a program drew at once for the new size could so reach the screen at the size before: rows and columns that size lacked were lost and came up blank, or rows moved, and a program that sends only what changes never drew them again. A pane's screen now has the new size before its program hears of it (`mux/src/localpane.rs`).
