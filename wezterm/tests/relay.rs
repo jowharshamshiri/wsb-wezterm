@@ -5,8 +5,9 @@
 
 mod common;
 
-use common::{Server, WAIT};
+use common::{Server, PRINTER, WAIT};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -236,4 +237,68 @@ fn a_text_relay_says_a_pane_is_gone_and_takes_no_input() {
     assert_eq!(server.panes().len(), 1, "the relay goes on with the panes there are");
     relay.stdin.take();
     assert!(relay.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_relay_holds_no_line_it_does_not_draw() {
+    let server = Server::running(&["sh", "-c", PRINTER]);
+    let drawn = server.panes()[0]["pane_id"].as_u64().unwrap();
+    let id = drawn.to_string();
+    let out = server.cli(&["spawn", "--pane-id", &id, "--", "sh", "-c", PRINTER]);
+    let other: u64 = out.trim().parse().unwrap();
+
+    let mut layout = server.relay_with(&["--tab-of-pane", &id, "--layout-only"]);
+    layout.expect("layout");
+    let mut text = server.relay_with(&["--text-of-panes"]);
+    text_of(&mut text, other, "");
+    let mut pane = server.relay(drawn, &[]);
+    pane.expect("hello");
+    let mut tab = server.relay_with(&["--tab-of-pane", &id]);
+    tab.expect("hello");
+
+    // More lines than `scrollback_lines`, which is 3500, each round seen by
+    // the relays on its own.
+    for round in 1..=8 {
+        server.print_round(drawn, round);
+        pane.expect_screen_showing(&format!("round {round} line 500."));
+        server.print_round(other, round);
+    }
+    text_of(&mut text, other, "round 8 line 500.");
+
+    let none = BTreeMap::from([(drawn, 0), (other, 0)]);
+    assert_eq!(layout.lines_held(), none, "a layout-only relay");
+    assert_eq!(text.lines_held(), none, "a text relay");
+    // The pane's screen is 10 rows.
+    let screen = BTreeMap::from([(drawn, 10), (other, 0)]);
+    assert_eq!(pane.lines_held(), screen, "a pane's relay");
+    assert_eq!(tab.lines_held(), screen, "a tab's relay");
+}
+
+#[test]
+fn a_relay_scrolled_back_shows_the_scrollback_while_the_pane_prints_on() {
+    let server = Server::running(&["sh", "-c", PRINTER]);
+    let pane = server.panes()[0]["pane_id"].as_u64().unwrap();
+    server.print_round(pane, 1);
+    let mut relay = server.relay(pane, &[]);
+    relay.expect_screen_showing("round 1 line 500.");
+
+    relay.send(json!({"t": "scroll", "rows": 100}));
+    relay.expect_screen_showing("round 1 line 395.");
+    server.print_round(pane, 2);
+    relay.send(json!({"t": "repaint"}));
+    relay.expect_where("repaint", |event| {
+        event["t"] == "screen" && event["data"].as_str().unwrap().contains("\u{1b}[2J")
+    });
+    relay.expect_screen_showing("round 1 line 395.");
+
+    relay.send(json!({"t": "bottom"}));
+    relay.expect_screen_showing("round 2 line 500.");
+    relay.send(json!({"t": "scroll", "rows": 300}));
+    relay.expect_screen_showing("round 2 line 195.");
+    let held = relay.lines_held()[&pane];
+    assert!(
+        (10..=20).contains(&held),
+        "the pane's screen and the rows scrolled back to, 10 rows each, not {}",
+        held
+    );
 }

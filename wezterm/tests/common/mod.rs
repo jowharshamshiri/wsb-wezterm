@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,12 @@ use wezterm_term::color::ColorPalette;
 use wezterm_term::{Terminal, TerminalConfiguration, TerminalSize};
 
 pub const WAIT: Duration = Duration::from_secs(20);
+
+/// A program that prints 500 lines for each line it reads, naming it, and sets
+/// the pane's background color before them.
+pub const PRINTER: &str = "while read round; do printf '\\033]11;#102030\\007'; i=0; \
+                           while [ $i -lt 500 ]; do i=$((i+1)); \
+                           echo \"round $round line $i.\"; done; done";
 
 pub struct Server {
     dir: tempfile::TempDir,
@@ -232,13 +239,15 @@ impl Server {
 
     /// A relay with `args`.
     pub fn relay_with(&self, args: &[&str]) -> Relay {
+        let log = tempfile::NamedTempFile::new().unwrap();
         let mut child = self
             .wezterm()
             .args(["cli", "--no-auto-start", "relay"])
             .args(args)
+            .env("WSB_WEZTERM_LOG", "info,wsb_wezterm::cli::relay=debug")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(log.reopen().unwrap())
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -257,6 +266,7 @@ impl Server {
             stdin: child.stdin.take(),
             child,
             rx,
+            log,
             screen: String::new(),
             shown: None,
         }
@@ -321,6 +331,14 @@ impl Server {
         Window { child, log }
     }
 
+    /// Has the `PRINTER` in `pane` print round `round`, until the pane shows
+    /// its last line.
+    pub fn print_round(&self, pane: u64, round: usize) {
+        let input = format!("{round}\r");
+        self.cli(&["send-text", "--pane-id", &pane.to_string(), "--no-paste", &input]);
+        self.wait_for_text(pane, &format!("round {round} line 500."));
+    }
+
     /// Wait until the pane shows `text`.
     pub fn wait_for_text(&self, pane: u64, text: &str) {
         let deadline = Instant::now() + WAIT;
@@ -383,6 +401,8 @@ pub struct Relay {
     pub child: Child,
     pub stdin: Option<ChildStdin>,
     rx: Receiver<Value>,
+    /// Where what it logs goes.
+    log: tempfile::NamedTempFile,
     /// Every `screen` event's data so far.
     pub screen: String,
     /// A terminal showing what the relay painted for one pane, as the
@@ -467,6 +487,22 @@ impl Relay {
             events.push(event);
         }
         events
+    }
+
+    /// Ends the relay's input, and with it the relay: how many lines it held
+    /// of each pane of the multiplexer, by the pane's id, as it logs at its
+    /// end.
+    pub fn lines_held(mut self) -> BTreeMap<u64, usize> {
+        self.stdin.take();
+        assert!(self.child.wait().unwrap().success());
+        let log = std::fs::read_to_string(self.log.path()).unwrap();
+        log.lines()
+            .filter_map(|line| line.split_once("the relay held "))
+            .map(|(_, held)| {
+                let (lines, pane) = held.split_once(" lines of pane ").unwrap();
+                (pane.parse().unwrap(), lines.parse().unwrap())
+            })
+            .collect()
     }
 
     /// The lines a terminal shows after the relay's paints, without their

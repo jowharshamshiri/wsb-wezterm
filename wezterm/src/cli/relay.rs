@@ -437,6 +437,10 @@ impl Screen {
             None => changes.push(Change::CursorVisibility(CursorVisibility::Hidden)),
         }
         self.surface.add_changes(changes.clone());
+        // The surface logs every change added to it. These are sent below, and
+        // nothing reads them from the log.
+        self.surface
+            .flush_changes_older_than(self.surface.current_seqno());
         let mut target = Target {
             bytes: vec![],
             size: (cols, rows),
@@ -773,6 +777,16 @@ async fn relay<W: Write>(
     }
     .await;
 
+    for pane in mux.iter_panes() {
+        if let Some(pane) = pane.downcast_ref::<ClientPane>() {
+            log::debug!(
+                "the relay held {} lines of pane {}",
+                pane.lines_held(),
+                pane.remote_pane_id()
+            );
+        }
+    }
+
     // Whatever ended the relay, the requests it made are sent first, in
     // order; dropping the last handle on the queue closes it.
     drop(requests);
@@ -1023,6 +1037,7 @@ impl PaneRelay {
                 dims.physical_top
             }
         };
+        self.client_pane().mirror_screen(self.view_top);
         let (first, lines) = self.pane.get_lines(top..top + rows as StableRowIndex);
         if first != top || lines.len() != rows {
             bail!(
@@ -1157,7 +1172,9 @@ impl TabRelay {
             .copied()
             .collect();
         for pane_id in left {
-            self.panes.remove(&pane_id);
+            if let Some(relay) = self.panes.remove(&pane_id) {
+                relay.client_pane().mirror_nothing();
+            }
             out.send_for(Some(pane_id), &Out::Gone)?;
         }
         if self.layout.as_ref() != Some(&layout) {
@@ -1615,6 +1632,26 @@ mod test {
         assert!(moved.contains("\u{1b}[2;3H"), "{:?}", moved);
         assert!(!moved.contains("hello"), "{:?}", moved);
         assert_eq!(shown(10, 2, &[first, moved]), vec!["hello", ""]);
+    }
+
+    #[test]
+    fn what_was_sent_is_not_kept() {
+        let mut screen = Screen::new(10, 2);
+        screen
+            .update(vec![line("hello"), line("")], at(5, 0))
+            .unwrap();
+        let sent = screen.surface.current_seqno();
+        screen
+            .update(vec![line("hellx"), line("")], at(5, 0))
+            .unwrap();
+        // A surface that no longer has the changes asked for answers with a
+        // paint of the whole screen.
+        let (_, changes) = screen.surface.get_changes(sent);
+        assert!(
+            changes.contains(&Change::ClearScreen(ColorAttribute::Default)),
+            "{:?}",
+            changes
+        );
     }
 
     #[test]

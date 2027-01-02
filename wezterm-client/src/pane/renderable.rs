@@ -1,5 +1,6 @@
 use crate::domain::ClientInner;
 use crate::pane::clientpane::ClientPane;
+use crate::pane::linecache::{LineCache, LineEntry};
 use anyhow::anyhow;
 use codec::*;
 use config::{configuration, ConfigHandle};
@@ -27,30 +28,18 @@ use wezterm_term::{KeyCode, KeyModifiers, Line, StableRowIndex};
 const MAX_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const BASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-#[derive(Debug)]
-enum LineEntry {
-    // Up to date wrt. server and has been rendered at least once
-    Line(Line),
-    // Currently being downloaded from the server
-    Fetching(Instant),
-    // We have a version of the line locally and are treating it
-    // as needing rendering because we are also in the process of
-    // downloading a newer version from the server
-    LineAndFetching(Line, Instant),
-    // We have a local copy but it is stale and will need to be
-    // fetched again
-    Stale(Line),
-}
-
-impl LineEntry {
-    fn kind(&self) -> (&'static str, Option<Instant>) {
-        match self {
-            Self::Line(_) => ("Line", None),
-            Self::Fetching(since) => ("Fetching", Some(*since)),
-            Self::LineAndFetching(_, since) => ("LineAndFetching", Some(*since)),
-            Self::Stale(_) => ("Stale", None),
-        }
-    }
+/// Which lines of a pane a client keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mirrored {
+    /// The `scrollback_lines` most recently used, as a window does, so that it
+    /// scrolls back through what it has shown without asking for it again.
+    Scrollback,
+    /// The pane's screen, and while the client shows the rows from `view_top`
+    /// instead, scrolled back, a screen of those as well: the pane's own is
+    /// then there at once when the client returns to it.
+    Screen { view_top: Option<StableRowIndex> },
+    /// None: the client hears that the pane changed and draws no line of it.
+    Nothing,
 }
 
 pub struct RenderableInner {
@@ -65,7 +54,8 @@ pub struct RenderableInner {
     cursor_position: StableCursorPosition,
     pub dimensions: RenderableDimensions,
 
-    lines: LruCache<StableRowIndex, LineEntry>,
+    lines: LineCache,
+    mirrored: Mirrored,
     pub title: String,
     pub working_dir: Option<Url>,
     pub seqno: SequenceNo,
@@ -92,10 +82,17 @@ impl RenderableInner {
         dimensions: RenderableDimensions,
         title: &str,
         fetch_limiter: RateLimiter,
+        mirrored: Mirrored,
     ) -> Self {
         let now = Instant::now();
+        let lines = match mirrored {
+            Mirrored::Scrollback => LineCache::recent(
+                NonZeroUsize::new(configuration().scrollback_lines.max(128)).unwrap(),
+            ),
+            Mirrored::Screen { .. } | Mirrored::Nothing => LineCache::of_rows(),
+        };
 
-        Self {
+        let mut inner = Self {
             client: Arc::clone(client),
             remote_pane_id,
             local_pane_id,
@@ -105,9 +102,8 @@ impl RenderableInner {
             poll_interval: BASE_POLL_INTERVAL,
             cursor_position: StableCursorPosition::default(),
             dimensions,
-            lines: LruCache::new(
-                NonZeroUsize::new(configuration().scrollback_lines.max(128)).unwrap(),
-            ),
+            lines,
+            mirrored,
             title: title.to_string(),
             working_dir: None,
             fetch_limiter,
@@ -117,7 +113,55 @@ impl RenderableInner {
             last_input_rtt: 0,
             input_serial: InputSerial::empty(),
             seqno: SEQ_ZERO,
-        }
+        };
+        inner.keep_mirrored_rows();
+        inner
+    }
+
+    /// Keeps the pane's screen from now on, and a screen of the rows from
+    /// `view_top` while there is one, and no other line.
+    pub fn mirror_screen(&mut self, view_top: Option<StableRowIndex>) {
+        self.mirrored = Mirrored::Screen { view_top };
+        self.keep_mirrored_rows();
+    }
+
+    /// Keeps no line of the pane from now on.
+    pub fn mirror_nothing(&mut self) {
+        self.mirrored = Mirrored::Nothing;
+        self.keep_mirrored_rows();
+    }
+
+    pub fn mirrors_nothing(&self) -> bool {
+        self.mirrored == Mirrored::Nothing
+    }
+
+    /// How many of the pane's lines are held.
+    pub fn lines_held(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Has the cache keep the rows that are mirrored at the pane's present
+    /// dimensions.
+    fn keep_mirrored_rows(&mut self) {
+        let screen =
+            |top: StableRowIndex| top..top + self.dimensions.viewport_rows as StableRowIndex;
+        let rows = match self.mirrored {
+            Mirrored::Scrollback => return,
+            Mirrored::Screen { view_top } => [
+                screen(self.dimensions.physical_top),
+                view_top.map_or(0..0, screen),
+            ],
+            Mirrored::Nothing => [0..0, 0..0],
+        };
+        self.lines.keep_rows(rows);
+    }
+
+    /// Shows the pane at the size of `dimensions` until the server's next
+    /// update says its size; no line is up to date at another size.
+    pub fn resized(&mut self, dimensions: RenderableDimensions) {
+        self.dimensions = dimensions;
+        self.keep_mirrored_rows();
+        self.make_all_stale();
     }
 
     /// Returns true if we think we should display the laggy connection
@@ -230,7 +274,7 @@ impl RenderableInner {
         }
 
         let row = self.cursor_position.y;
-        match self.lines.pop(&row) {
+        match self.lines.pop(row) {
             Some(LineEntry::Stale(mut line)) | Some(LineEntry::Line(mut line)) => {
                 self.apply_prediction(c, &mut line);
                 self.lines.put(row, LineEntry::Line(line));
@@ -278,7 +322,7 @@ impl RenderableInner {
         for (idx, paste_line) in lines.iter().enumerate() {
             let row = self.cursor_position.y + idx as StableRowIndex;
 
-            match self.lines.pop(&row) {
+            match self.lines.pop(row) {
                 Some(LineEntry::Stale(mut line)) | Some(LineEntry::Line(mut line)) => {
                     self.apply_paste_prediction(idx, paste_line, &mut line);
                     self.lines.put(row, LineEntry::Line(line));
@@ -350,6 +394,7 @@ impl RenderableInner {
             self.cursor_position = delta.cursor_position;
         }
         self.dimensions = delta.dimensions;
+        self.keep_mirrored_rows();
         self.title = delta.title;
         self.working_dir = delta.working_dir.map(Into::into);
         log::trace!(
@@ -381,8 +426,10 @@ impl RenderableInner {
                 // then we'll likely want to fetch it.
                 // If it is outside that region, remove it from our cache
                 // so that we'll fetch it on demand later.
-                let fetchable = stable_row >= delta.dimensions.physical_top;
-                let prior = self.lines.pop(&stable_row);
+                // A row that is not kept is not fetched either.
+                let fetchable =
+                    stable_row >= delta.dimensions.physical_top && self.lines.keeps(stable_row);
+                let prior = self.lines.pop(stable_row);
                 let prior_kind = prior.as_ref().map(|e| e.kind());
                 if !fetchable {
                     log::trace!("make {} stale bcos not fetchable", stable_row);
@@ -423,19 +470,11 @@ impl RenderableInner {
     }
 
     pub fn make_all_stale(&mut self) {
-        let mut lines = LruCache::unbounded();
-        while let Some((stable_row, entry)) = self.lines.pop_lru() {
-            let entry = match entry {
-                LineEntry::Stale(old) | LineEntry::Line(old) => LineEntry::Stale(old),
-                entry => entry,
-            };
-            lines.put(stable_row, entry);
-        }
-        self.lines = lines;
+        self.lines.make_all_stale();
     }
 
     fn make_stale(&mut self, stable_row: StableRowIndex) {
-        match self.lines.pop(&stable_row) {
+        match self.lines.pop(stable_row) {
             Some(LineEntry::Stale(old))
             | Some(LineEntry::Line(old))
             | Some(LineEntry::LineAndFetching(old, _)) => {
@@ -452,6 +491,9 @@ impl RenderableInner {
         config: &ConfigHandle,
         fetch_start: Option<Instant>,
     ) {
+        if !self.lines.keeps(stable_row) {
+            return;
+        }
         line.scan_and_create_hyperlinks(&config.hyperlink_rules);
 
         let entry = if let Some(fetch_start) = fetch_start {
@@ -460,7 +502,7 @@ impl RenderableInner {
             // tagged that way, then someone came along after us and changed
             // the state, so we should leave it alone
 
-            match self.lines.pop(&stable_row) {
+            match self.lines.pop(stable_row) {
                 Some(LineEntry::LineAndFetching(_, then)) | Some(LineEntry::Fetching(then))
                     if fetch_start == then =>
                 {
@@ -557,7 +599,7 @@ impl RenderableInner {
                     log::error!("get_lines failed: {}", err);
                     for r in to_fetch.iter() {
                         for stable_row in r.clone() {
-                            let entry = match inner.lines.pop(&stable_row) {
+                            let entry = match inner.lines.pop(stable_row) {
                                 Some(LineEntry::Fetching(then)) if then == now => {
                                     // leave it popped
                                     continue;
@@ -731,7 +773,7 @@ impl RenderableState {
         let now = Instant::now();
 
         for idx in lines.clone() {
-            let entry = match inner.lines.pop(&idx) {
+            let entry = match inner.lines.pop(idx) {
                 Some(LineEntry::Line(line)) => {
                     result.push(line.clone());
                     if line.changed_since(inner.seqno) {
@@ -821,7 +863,7 @@ impl RenderableState {
 
         let mut result = RangeSet::new();
         for r in lines {
-            match inner.lines.get(&r) {
+            match inner.lines.get(r) {
                 None => {
                     result.add(r);
                 }

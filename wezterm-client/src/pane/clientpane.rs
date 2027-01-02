@@ -1,6 +1,6 @@
 use crate::domain::ClientInner;
 use crate::pane::mousestate::MouseState;
-use crate::pane::renderable::{hydrate_lines, RenderableInner, RenderableState};
+use crate::pane::renderable::{hydrate_lines, Mirrored, RenderableInner, RenderableState};
 use anyhow::bail;
 use async_trait::async_trait;
 use codec::*;
@@ -285,6 +285,11 @@ impl ClientPane {
                 },
                 title,
                 fetch_limiter,
+                match client.role {
+                    ClientRole::Gui | ClientRole::Command => Mirrored::Scrollback,
+                    // A relay says which panes it draws (`mirror_screen`).
+                    ClientRole::Relay => Mirrored::Nothing,
+                },
             )),
         };
 
@@ -339,6 +344,25 @@ impl ClientPane {
         }
     }
 
+    /// Keeps the lines of the pane's screen from now on, and while the client
+    /// shows the rows from `view_top` instead, scrolled back, of a screen of
+    /// those, and no other: for a relay, which keeps none until it draws the
+    /// pane.
+    pub fn mirror_screen(&self, view_top: Option<StableRowIndex>) {
+        let renderable = self.renderable.lock();
+        renderable.inner.borrow_mut().mirror_screen(view_top);
+    }
+
+    /// Keeps no line of the pane from now on.
+    pub fn mirror_nothing(&self) {
+        self.renderable.lock().inner.borrow_mut().mirror_nothing();
+    }
+
+    /// How many of the pane's lines the client holds.
+    pub fn lines_held(&self) -> usize {
+        self.renderable.lock().inner.borrow().lines_held()
+    }
+
     pub async fn process_unilateral(&self, pdu: Pdu) -> anyhow::Result<()> {
         match pdu {
             Pdu::GetPaneRenderChangesResponse(mut delta) => {
@@ -346,8 +370,12 @@ impl ClientPane {
                 *self.alt_screen_active.lock() = delta.alt_screen_active;
 
                 let bonus_lines = std::mem::take(&mut delta.bonus_lines);
-                let client = { Arc::clone(&self.renderable.lock().inner.borrow().client) };
-                let bonus_lines = hydrate_lines(client, delta.pane_id, bonus_lines).await;
+                let mirrors_nothing = self.renderable.lock().inner.borrow().mirrors_nothing();
+                let bonus_lines = if mirrors_nothing {
+                    vec![]
+                } else {
+                    hydrate_lines(Arc::clone(&self.client), delta.pane_id, bonus_lines).await
+                };
 
                 self.renderable
                     .lock()
@@ -590,13 +618,14 @@ impl Pane for ClientPane {
             || inner.dimensions.pixel_width != size.pixel_width
             || inner.dimensions.pixel_height != size.pixel_height
         {
-            inner.dimensions.cols = cols;
-            inner.dimensions.viewport_rows = rows;
-            inner.dimensions.pixel_width = size.pixel_width;
-            inner.dimensions.pixel_height = size.pixel_height;
-
-            // Invalidate any cached rows on a resize
-            inner.make_all_stale();
+            let dimensions = RenderableDimensions {
+                cols,
+                viewport_rows: rows,
+                pixel_width: size.pixel_width,
+                pixel_height: size.pixel_height,
+                ..inner.dimensions
+            };
+            inner.resized(dimensions);
         }
         Ok(())
     }

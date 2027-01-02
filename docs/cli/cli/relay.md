@@ -23,6 +23,11 @@ The relay does not change the pane's size unless it is started with
 its other clients give it. [wsb-wezterm cli list-clients](list-clients.md) shows
 the relay with the role `relay`.
 
+The relay keeps the lines of the screens it draws and no others, so it takes no
+more memory however long it runs and however much the panes print: each relayed
+pane's screen and, while that is scrolled back, the rows shown. A relay with
+`--layout-only` or `--text-of-panes` keeps no pane's lines.
+
 It ends when its input ends, or with an `exit` event when the pane does.
 
 Input reaches the pane in the order the relay read it: the relay sends each
