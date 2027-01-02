@@ -1316,6 +1316,22 @@ impl Reconnectable {
 }
 
 impl Client {
+    /// A client whose requests nobody answers.
+    #[cfg(test)]
+    pub(crate) fn without_server() -> Self {
+        let (sender, _) = unbounded();
+        Self {
+            sender,
+            local_domain_id: None,
+            client_id: ClientId::new(),
+            client_domain_config: ClientDomainConfig::Unix(UnixDomain::default()),
+            is_reconnectable: false,
+            is_local: true,
+            server_instance: Arc::new(Mutex::new(None)),
+            lost: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     fn new(local_domain_id: Option<DomainId>, mut reconnectable: Reconnectable) -> Self {
         let client_domain_config = reconnectable.config.clone();
         let is_reconnectable = reconnectable.reconnectable();

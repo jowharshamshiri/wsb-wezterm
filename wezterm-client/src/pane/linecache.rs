@@ -35,9 +35,9 @@ impl LineEntry {
 /// Which of a pane's rows are kept.
 #[derive(Debug, PartialEq)]
 enum Kept {
-    /// Any row, up to the cache's capacity: the least recently used goes
-    /// first.
-    Recent,
+    /// Any row, the least recently used going first: as many as `lines`, or
+    /// as `fit_screen` needs when that is more.
+    Recent { lines: NonZeroUsize },
     /// The rows of these ranges and no other.
     Rows([Range<StableRowIndex>; 2]),
 }
@@ -50,11 +50,22 @@ pub(super) struct LineCache {
 }
 
 impl LineCache {
-    /// Keeps the `capacity` most recently used rows, whichever they are.
-    pub(super) fn recent(capacity: NonZeroUsize) -> Self {
+    /// Keeps the `lines` most recently used rows, whichever they are.
+    pub(super) fn recent(lines: NonZeroUsize) -> Self {
         Self {
-            lines: LruCache::new(capacity),
-            kept: Kept::Recent,
+            lines: LruCache::new(lines),
+            kept: Kept::Recent { lines },
+        }
+    }
+
+    /// Has a cache of the most recently used rows hold two screens of `rows`
+    /// rows at the least: the one shown, scrolled back, and the pane's own,
+    /// which the server goes on sending. A screen that did not fit would lose
+    /// rows while it is drawn, and fetch them again at every paint.
+    pub(super) fn fit_screen(&mut self, rows: usize) {
+        if let Kept::Recent { lines } = self.kept {
+            let capacity = NonZeroUsize::new(rows * 2).map_or(lines, |two| two.max(lines));
+            self.lines.resize(capacity);
         }
     }
 
@@ -86,7 +97,7 @@ impl LineCache {
 
     pub(super) fn keeps(&self, row: StableRowIndex) -> bool {
         match &self.kept {
-            Kept::Recent => true,
+            Kept::Recent { .. } => true,
             Kept::Rows(rows) => rows.iter().any(|range| range.contains(&row)),
         }
     }

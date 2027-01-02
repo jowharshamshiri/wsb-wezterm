@@ -31,8 +31,8 @@ const BASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// Which lines of a pane a client keeps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mirrored {
-    /// The `scrollback_lines` most recently used, as a window does, so that it
-    /// scrolls back through what it has shown without asking for it again.
+    /// The `scrollback_lines` most recently used, or two screens when that is
+    /// more, as a window does, so that it scrolls back through what it has shown without asking for it again.
     Scrollback,
     /// The pane's screen, and while the client shows the rows from `view_top`
     /// instead, scrolled back, a screen of those as well: the pane's own is
@@ -146,7 +146,10 @@ impl RenderableInner {
         let screen =
             |top: StableRowIndex| top..top + self.dimensions.viewport_rows as StableRowIndex;
         let rows = match self.mirrored {
-            Mirrored::Scrollback => return,
+            Mirrored::Scrollback => {
+                self.lines.fit_screen(self.dimensions.viewport_rows);
+                return;
+            }
             Mirrored::Screen { view_top } => [
                 screen(self.dimensions.physical_top),
                 view_top.map_or(0..0, screen),
@@ -898,5 +901,80 @@ impl RenderableState {
 
     pub fn get_dimensions(&self) -> RenderableDimensions {
         self.inner.borrow().dimensions
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::client::Client;
+    use mux::client::ClientRole;
+    use mux::pane::Pane;
+    use wezterm_term::TerminalSize;
+
+    /// Draws the rows, as a window paints them; all of them are held then.
+    fn paint(pane: &ClientPane, rows: Range<StableRowIndex>) {
+        pane.get_lines(rows.clone());
+        let renderable = pane.renderable.lock();
+        let mut inner = renderable.inner.borrow_mut();
+        let dropped: Vec<_> = rows.filter(|row| inner.lines.get(*row).is_none()).collect();
+        assert!(dropped.is_empty(), "painted and not held: {:?}", dropped);
+    }
+
+    #[test]
+    fn a_window_holds_the_screen_it_draws_however_many_rows_it_has() {
+        // The fetches the paints ask for are left waiting here.
+        let _executor = promise::spawn::SimpleExecutor::new();
+        Mux::set_mux(&Arc::new(Mux::new(None)));
+        config::use_this_configuration(config::Config {
+            scrollback_lines: 150,
+            ..config::Config::default_config()
+        });
+        let size = |rows| TerminalSize {
+            rows,
+            cols: 4,
+            pixel_width: 0,
+            pixel_height: 0,
+            dpi: 0,
+        };
+        let client = Client::without_server();
+        let client = Arc::new(ClientInner::new(0, client, ClientRole::Gui, None, false));
+        let pane = ClientPane::new(&client, 0, 0, size(300), "tall");
+        // The pane's own screen, and the one before it scrolled back to.
+        paint(&pane, 300..600);
+        paint(&pane, 0..300);
+        paint(&pane, 300..600);
+        assert_eq!(pane.lines_held(), 600);
+
+        // The window gets smaller: it holds `scrollback_lines` again.
+        pane.resize(size(10)).unwrap();
+        assert_eq!(pane.lines_held(), 150);
+
+        // The server says the pane has more rows.
+        let dimensions = RenderableDimensions {
+            viewport_rows: 400,
+            ..pane.get_dimensions()
+        };
+        pane.renderable
+            .lock()
+            .inner
+            .borrow_mut()
+            .apply_changes_to_surface(
+                GetPaneRenderChangesResponse {
+                    pane_id: 0,
+                    mouse_grabbed: false,
+                    alt_screen_active: false,
+                    cursor_position: StableCursorPosition::default(),
+                    dimensions,
+                    dirty_lines: vec![],
+                    title: "taller".to_string(),
+                    working_dir: None,
+                    bonus_lines: vec![].into(),
+                    input_serial: None,
+                    seqno: 1,
+                },
+                vec![],
+            );
+        paint(&pane, 0..400);
     }
 }
